@@ -173,8 +173,10 @@ function parsePickupDoc(id: string, data: Record<string, unknown>): PickupRecord
     partner: (data.partner as string) || "",
     deliveryPartner: (data.deliveryPartner as string) || "",
     staffName: (data.staffName as string) || "",
+    staffId: (data.staffId as string) || "",
     date: (data.date as string) || "",
     time: (data.time as string) || "",
+    timestamp: Number(data.timestamp) || 0,
   };
 }
 
@@ -193,9 +195,11 @@ function parseReturnDoc(id: string, data: Record<string, unknown>): ReturnRecord
     deliveryPartner: (data.deliveryPartner as string) || "",
     returnType: (data.returnType as string) || "",
     staffName: (data.staffName as string) || "",
+    staffId: (data.staffId as string) || "",
     date: (data.date as string) || "",
     time: (data.time as string) || "",
     notes: data.notes as string | undefined,
+    timestamp: Number(data.timestamp) || 0,
   };
 }
 
@@ -694,8 +698,14 @@ export default function RecordsPage() {
       partner: pickupForm.partner.trim(),
       deliveryPartner: pickupForm.deliveryPartner.trim(),
       staffName: pickupForm.staffName.trim() || session?.name || "Admin",
+      staffId:
+        pickupModal === "add"
+          ? session?.phone || ""
+          : pickupModal.staffId || session?.phone || "",
       date: pickupForm.date || todayStr(),
       time: pickupForm.time || nowTimeStr(),
+      timestamp:
+        pickupModal === "add" ? Date.now() : pickupModal.timestamp || Date.now(),
     };
     setDispatchSaving(true);
     try {
@@ -760,8 +770,14 @@ export default function RecordsPage() {
       deliveryPartner: returnForm.deliveryPartner.trim(),
       returnType: returnForm.returnType.trim() || "RTO",
       staffName: returnForm.staffName.trim() || session?.name || "Admin",
+      staffId:
+        returnModal === "add"
+          ? session?.phone || ""
+          : returnModal.staffId || session?.phone || "",
       date: returnForm.date || todayStr(),
       time: returnForm.time || nowTimeStr(),
+      timestamp:
+        returnModal === "add" ? Date.now() : returnModal.timestamp || Date.now(),
     };
     if (notes) payload.notes = notes;
     setDispatchSaving(true);

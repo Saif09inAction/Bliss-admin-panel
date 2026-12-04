@@ -403,8 +403,11 @@ export interface PickupRecord {
   /** Courier / delivery partner — Amazon Delivery, eKart, etc. */
   deliveryPartner: string;
   staffName: string;
+  staffId?: string;
   date: string;
   time: string;
+  /** Epoch ms. Staff app history orders by this field and hides docs without it. */
+  timestamp?: number;
 }
 
 export interface ReturnRecord {
@@ -420,9 +423,12 @@ export interface ReturnRecord {
   deliveryPartner: string;
   returnType: string;
   staffName: string;
+  staffId?: string;
   date: string;
   time: string;
   notes?: string;
+  /** Epoch ms. Staff app history orders by this field and hides docs without it. */
+  timestamp?: number;
 }
 
 /**
