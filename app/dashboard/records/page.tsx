@@ -276,6 +276,7 @@ export default function RecordsPage() {
   const [returns, setReturns] = useState<ReturnRecord[]>([]);
   const [dbPartners, setDbPartners] = useState<DeliveryPartner[]>([]);
   const [dbCompanies, setDbCompanies] = useState<MarketplaceCompany[]>([]);
+  const [staffDirectory, setStaffDirectory] = useState<{ name: string; phone: string }[]>([]);
   const [listModal, setListModal] = useState<null | "partners" | "companies">(null);
   const [newListName, setNewListName] = useState("");
   const [listSaving, setListSaving] = useState(false);
@@ -298,6 +299,7 @@ export default function RecordsPage() {
     partner: "",
     deliveryPartner: "",
     staffName: "",
+    staffPhone: "",
     date: "",
     time: "",
   });
@@ -308,6 +310,7 @@ export default function RecordsPage() {
     deliveryPartner: "",
     returnType: "",
     staffName: "",
+    staffPhone: "",
     date: "",
     time: "",
     notes: "",
@@ -380,6 +383,41 @@ export default function RecordsPage() {
         } catch (companyErr) {
           console.warn("marketplace_companies unavailable:", companyErr);
           setDbCompanies([]);
+        }
+
+        try {
+          const [empSnap, adminSnap] = await Promise.all([
+            getDocs(collection(db, "employees")),
+            getDocs(collection(db, "admins")),
+          ]);
+          const people: { name: string; phone: string }[] = [];
+          empSnap.docs.forEach((d) => {
+            const data = d.data();
+            const role = String(data.role || "");
+            if (role === "KAARIGER") return;
+            const name = String(data.name || "").trim();
+            if (!name) return;
+            people.push({ name, phone: String(data.phone || d.id) });
+          });
+          adminSnap.docs.forEach((d) => {
+            const name = String(d.data().name || "").trim();
+            if (!name) return;
+            people.push({ name, phone: d.id });
+          });
+          const seen = new Set<string>();
+          setStaffDirectory(
+            people
+              .filter((p) => {
+                const key = p.phone || p.name.toLowerCase();
+                if (seen.has(key)) return false;
+                seen.add(key);
+                return true;
+              })
+              .sort((a, b) => a.name.localeCompare(b.name))
+          );
+        } catch (staffErr) {
+          console.warn("staff directory unavailable:", staffErr);
+          setStaffDirectory([]);
         }
 
         setRawMaterials(
@@ -557,6 +595,23 @@ export default function RecordsPage() {
     () => companyOptions.map((c) => c.name),
     [companyOptions]
   );
+  const staffChoices = useMemo(() => {
+    const list = [...staffDirectory];
+    if (session?.name && session.phone && !list.some((s) => s.phone === session.phone)) {
+      list.push({ name: session.name, phone: session.phone });
+    }
+    const nameCount = new Map<string, number>();
+    list.forEach((s) => {
+      const key = s.name.toLowerCase();
+      nameCount.set(key, (nameCount.get(key) || 0) + 1);
+    });
+    return list
+      .map((s) => ({
+        ...s,
+        label: (nameCount.get(s.name.toLowerCase()) || 0) > 1 ? `${s.name} · ${s.phone}` : s.name,
+      }))
+      .sort((a, b) => a.label.localeCompare(b.label));
+  }, [staffDirectory, session]);
 
   const filteredReturns = useMemo(() => {
     return returns.filter((r) => {
@@ -614,6 +669,7 @@ export default function RecordsPage() {
       partner: "",
       deliveryPartner: "",
       staffName: session?.name || "Admin",
+      staffPhone: session?.phone || "",
       date: todayStr(),
       time: nowTimeStr(),
     };
@@ -627,6 +683,7 @@ export default function RecordsPage() {
       deliveryPartner: "",
       returnType: "RTO",
       staffName: session?.name || "Admin",
+      staffPhone: session?.phone || "",
       date: todayStr(),
       time: nowTimeStr(),
       notes: "",
@@ -647,6 +704,7 @@ export default function RecordsPage() {
       partner: p.partner,
       deliveryPartner: p.deliveryPartner,
       staffName: p.staffName,
+      staffPhone: p.staffId || "",
       date: p.date,
       time: p.time,
     });
@@ -698,10 +756,7 @@ export default function RecordsPage() {
       partner: pickupForm.partner.trim(),
       deliveryPartner: pickupForm.deliveryPartner.trim(),
       staffName: pickupForm.staffName.trim() || session?.name || "Admin",
-      staffId:
-        pickupModal === "add"
-          ? session?.phone || ""
-          : pickupModal.staffId || session?.phone || "",
+      staffId: pickupForm.staffPhone || session?.phone || "",
       date: pickupForm.date || todayStr(),
       time: pickupForm.time || nowTimeStr(),
       timestamp:
@@ -734,6 +789,7 @@ export default function RecordsPage() {
       deliveryPartner: r.deliveryPartner,
       returnType: r.returnType,
       staffName: r.staffName,
+      staffPhone: r.staffId || "",
       date: r.date,
       time: r.time,
       notes: r.notes || "",
@@ -770,10 +826,7 @@ export default function RecordsPage() {
       deliveryPartner: returnForm.deliveryPartner.trim(),
       returnType: returnForm.returnType.trim() || "RTO",
       staffName: returnForm.staffName.trim() || session?.name || "Admin",
-      staffId:
-        returnModal === "add"
-          ? session?.phone || ""
-          : returnModal.staffId || session?.phone || "",
+      staffId: returnForm.staffPhone || session?.phone || "",
       date: returnForm.date || todayStr(),
       time: returnForm.time || nowTimeStr(),
       timestamp:
@@ -1992,9 +2045,45 @@ export default function RecordsPage() {
                     )}
                 </select>
               </div>
-              {(["staffName", "date", "time"] as const).map((key) => (
+              <div>
+                <label className="label">Staff name</label>
+                <select
+                  className="input"
+                  value={
+                    pickupForm.staffPhone ||
+                    staffChoices.find((s) => nameEquals(s.name, pickupForm.staffName))?.phone ||
+                    ""
+                  }
+                  onChange={(e) => {
+                    const phone = e.target.value;
+                    const person = staffChoices.find((s) => s.phone === phone);
+                    setPickupForm({
+                      ...pickupForm,
+                      staffPhone: phone,
+                      staffName: person?.name || pickupForm.staffName,
+                    });
+                  }}
+                  required
+                >
+                  <option value="">
+                    {staffChoices.length === 0 ? "No staff found" : "Select staff"}
+                  </option>
+                  {staffChoices.map((s) => (
+                    <option key={s.phone} value={s.phone}>
+                      {s.label}
+                    </option>
+                  ))}
+                  {pickupForm.staffName &&
+                    !staffChoices.some((s) => nameEquals(s.name, pickupForm.staffName)) && (
+                      <option value={pickupForm.staffPhone || pickupForm.staffName}>
+                        {pickupForm.staffName}
+                      </option>
+                    )}
+                </select>
+              </div>
+              {(["date", "time"] as const).map((key) => (
                 <div key={key}>
-                  <label className="label capitalize">{key.replace(/([A-Z])/g, " $1")}</label>
+                  <label className="label capitalize">{key}</label>
                   <input
                     className="input"
                     type="text"
@@ -2085,9 +2174,54 @@ export default function RecordsPage() {
                     )}
                 </select>
               </div>
-              {(["returnType", "staffName", "date", "time", "notes"] as const).map((key) => (
+              <div>
+                <label className="label">Return type</label>
+                <input
+                  className="input"
+                  type="text"
+                  value={returnForm.returnType}
+                  onChange={(e) => setReturnForm({ ...returnForm, returnType: e.target.value })}
+                />
+              </div>
+              <div>
+                <label className="label">Staff name</label>
+                <select
+                  className="input"
+                  value={
+                    returnForm.staffPhone ||
+                    staffChoices.find((s) => nameEquals(s.name, returnForm.staffName))?.phone ||
+                    ""
+                  }
+                  onChange={(e) => {
+                    const phone = e.target.value;
+                    const person = staffChoices.find((s) => s.phone === phone);
+                    setReturnForm({
+                      ...returnForm,
+                      staffPhone: phone,
+                      staffName: person?.name || returnForm.staffName,
+                    });
+                  }}
+                  required
+                >
+                  <option value="">
+                    {staffChoices.length === 0 ? "No staff found" : "Select staff"}
+                  </option>
+                  {staffChoices.map((s) => (
+                    <option key={s.phone} value={s.phone}>
+                      {s.label}
+                    </option>
+                  ))}
+                  {returnForm.staffName &&
+                    !staffChoices.some((s) => nameEquals(s.name, returnForm.staffName)) && (
+                      <option value={returnForm.staffPhone || returnForm.staffName}>
+                        {returnForm.staffName}
+                      </option>
+                    )}
+                </select>
+              </div>
+              {(["date", "time", "notes"] as const).map((key) => (
                 <div key={key}>
-                  <label className="label capitalize">{key.replace(/([A-Z])/g, " $1")}</label>
+                  <label className="label capitalize">{key}</label>
                   <input
                     className="input"
                     type="text"
