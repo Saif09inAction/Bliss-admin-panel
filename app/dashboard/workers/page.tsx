@@ -3,7 +3,6 @@
 import { useEffect, useMemo, useState } from "react";
 import {
   collection,
-  deleteDoc,
   deleteField,
   doc,
   onSnapshot,
@@ -32,6 +31,7 @@ import { markPresentDateRange } from "@/lib/attendance-credit";
 import { buildEmployeeShiftScheduleSave, parseShiftHistory } from "@/lib/shift-schedule";
 import { parseSalaryHistory } from "@/lib/salary-schedule";
 import { deleteWorkerAndPersonalData } from "@/lib/delete-worker";
+import { renameWorkerPhone } from "@/lib/rename-worker-phone";
 import { useAuth } from "@/lib/auth-context";
 import AdminSearchWithDateFilter from "@/components/admin/AdminSearchWithDateFilter";
 import PageToolbar from "@/components/admin/PageToolbar";
@@ -202,21 +202,42 @@ export default function WorkersPage() {
       return;
     }
 
+    const phoneChanging =
+      formMode === "edit" && Boolean(editingPhone) && editingPhone !== phone;
     const existing = employees.find((e) => e.phone === phone);
     if (isNew && existing) {
       setError("This mobile number is already registered.");
       return;
     }
+    if (phoneChanging && existing) {
+      setError("That mobile number is already registered to another brother.");
+      return;
+    }
+    if (phoneChanging) {
+      const ok = confirm(
+        `Change login mobile from ${editingPhone} to ${phone}?\n\n` +
+          "All attendance, salary, hisaab, bills, repairs, and pickup/return history stay linked. " +
+          "They must sign in again with the new number."
+      );
+      if (!ok) return;
+    }
 
     setSaving(true);
     try {
+      if (phoneChanging && editingPhone) {
+        await renameWorkerPhone(editingPhone, phone);
+      }
+
       const role: Role =
         formMode === "kaariger"
           ? "KAARIGER"
           : formMode === "supervisor"
             ? "SUPERVISOR"
             : existing?.role || "STAFF";
-      const existingDoc = existing || employees.find((e) => e.phone === editingPhone);
+      const existingDoc =
+        employees.find((e) => e.phone === (phoneChanging ? editingPhone : phone)) ||
+        employees.find((e) => e.phone === editingPhone) ||
+        existing;
 
       const resolvedRole: Role =
         formMode === "edit" ? existingDoc?.role || "STAFF" : role;
@@ -298,8 +319,8 @@ export default function WorkersPage() {
         }
       }
 
-      if (formMode === "edit" && editingPhone && editingPhone !== phone) {
-        await deleteDoc(doc(getDb(), "employees", editingPhone));
+      if (profileEmployee?.phone === editingPhone && phoneChanging) {
+        setProfileEmployee({ ...profileEmployee, phone, id: phone, name });
       }
 
       closeForm();
@@ -654,11 +675,21 @@ export default function WorkersPage() {
                     className="input"
                     type="tel"
                     value={form.phone}
-                    onChange={(e) => setForm({ ...form, phone: e.target.value })}
+                    onChange={(e) =>
+                      setForm({
+                        ...form,
+                        phone: e.target.value.replace(/[^\d]/g, "").slice(0, 15),
+                      })
+                    }
                     placeholder="10-digit mobile"
                     required
-                    readOnly={formMode === "edit"}
+                    inputMode="numeric"
                   />
+                  {formMode === "edit" && (
+                    <p className="mt-1 text-xs text-[var(--text-muted)]">
+                      Change if their number changed — history stays linked; they log in with the new number.
+                    </p>
+                  )}
                 </div>
                 <div>
                   <label className="label">Password</label>
