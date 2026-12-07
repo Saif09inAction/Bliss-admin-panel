@@ -118,6 +118,7 @@ export function isWeekKharchaPayment(p: { orderId: string; remarks?: string }): 
   if (
     p.orderId === "__opening__" ||
     p.orderId === "__old_kharcha__" ||
+    p.orderId === "__balance_adjust__" ||
     remarks.includes("carried as credit") ||
     remarks.includes("credit carried") ||
     remarks.includes("opening balance") ||
@@ -308,6 +309,7 @@ function payIsOldKharcha(p: { orderId: string; remarks?: string }) {
 }
 
 function payIsOpening(p: { orderId: string; remarks?: string }) {
+  if (p.orderId === "__balance_adjust__") return false;
   if (payIsCredit(p) || payIsOldKharcha(p)) return false;
   const remarks = p.remarks || "";
   return (
@@ -534,12 +536,17 @@ export function buildHisaabLedger(opts: {
 
   for (const g of paymentGroupsChrono) {
     let remCut = 0;
+    let remAdjust = 0;
     let kharchaCut = 0;
     let creditAmt = 0;
     let paidTotal = 0;
     for (const p of g.payments) {
       const amount = Math.max(0, p.amount || 0);
       paidTotal += amount;
+      if (p.orderId === "__balance_adjust__" || p.adjustmentType) {
+        remAdjust += p.adjustmentType === "increase" ? amount : -amount;
+        continue;
+      }
       if (payIsCredit(p)) {
         creditAmt += amount;
         continue;
@@ -555,7 +562,21 @@ export function buildHisaabLedger(opts: {
 
     if (paidTotal <= 0) continue;
 
-    if (remCut <= 0 && kharchaCut <= 0 && creditAmt > 0) {
+    if (remCut <= 0 && kharchaCut <= 0 && creditAmt <= 0 && remAdjust !== 0) {
+      events.push({
+        id: `pay-batch-${g.id}`,
+        kind: "payment",
+        title: remAdjust > 0 ? "Balance increase" : "Balance decrease",
+        subtitle: [g.date, g.time].filter(Boolean).join(" · "),
+        deltaRemaining: remAdjust,
+        deltaKharcha: 0,
+        at: g.at,
+        paidTotal,
+      });
+      continue;
+    }
+
+    if (remCut <= 0 && kharchaCut <= 0 && creditAmt > 0 && remAdjust === 0) {
       events.push({
         id: `pay-batch-${g.id}`,
         kind: "credit",
@@ -586,9 +607,9 @@ export function buildHisaabLedger(opts: {
     events.push({
       id: `pay-batch-${g.id}`,
       kind: "payment",
-      title: "Paid",
+      title: remAdjust !== 0 ? "Paid / adjusted" : "Paid",
       subtitle: subtitleParts.join(" · "),
-      deltaRemaining: -remCut,
+      deltaRemaining: -remCut + remAdjust,
       deltaKharcha: -kharchaCut,
       at: g.at,
       paidTotal,

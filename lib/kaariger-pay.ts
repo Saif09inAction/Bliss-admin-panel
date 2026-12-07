@@ -1,15 +1,31 @@
-import { collection, doc, getDocs, query, setDoc, updateDoc, where } from "firebase/firestore";
+import {
+  collection,
+  doc,
+  getDocs,
+  query,
+  runTransaction,
+  setDoc,
+  updateDoc,
+  where,
+} from "firebase/firestore";
 import { getDb } from "@/lib/firebase";
 import { nowTimeStr, todayStr, uuid } from "@/lib/csv";
 import { orderKharchaBalance, orderKharchaCarryOut } from "@/lib/kaariger-hisaab";
 import { pickLiveKaarigerBill, syncLiveKharchaCarryIn } from "@/lib/kaariger-repair";
-import type { KaarigerOrder, KaarigerPayment } from "@/lib/types";
+import type {
+  BalanceAdjustmentType,
+  KaarigerOrder,
+  KaarigerPayment,
+} from "@/lib/types";
 
 /** Sentinel orderId for kharcha paid against migration / old remaining balance. */
 export const OPENING_ORDER_ID = "__opening__";
 
 /** Sentinel orderId for payments against carried oldKharcha (weekly kharcha leftover). */
 export const OLD_KHARCHA_ORDER_ID = "__old_kharcha__";
+
+/** Sentinel orderId for manual Total Remaining adjustments (increase / decrease). */
+export const BALANCE_ADJUST_ORDER_ID = "__balance_adjust__";
 
 export function orderNetDeal(order: KaarigerOrder) {
   const deal = order.originalDealAmount ?? order.totalDealAmount;
@@ -26,8 +42,25 @@ export function isCreditPayment(p: { orderId: string; remarks?: string }) {
   );
 }
 
+/** Manual Remaining adjustment — never treated as opening/kharcha pay. */
+export function isBalanceAdjustment(p: {
+  orderId: string;
+  adjustmentType?: string | null;
+}): boolean {
+  return (
+    p.orderId === BALANCE_ADJUST_ORDER_ID ||
+    p.adjustmentType === "increase" ||
+    p.adjustmentType === "decrease"
+  );
+}
+
 /** True when kharcha was applied to opening / old remaining (not credit ledger). */
-export function isOpeningPayment(p: { orderId: string; remarks?: string }) {
+export function isOpeningPayment(p: {
+  orderId: string;
+  remarks?: string;
+  adjustmentType?: string | null;
+}) {
+  if (isBalanceAdjustment(p)) return false;
   if (isCreditPayment(p)) return false;
   if (isOldKharchaPayment(p)) return false;
   const remarks = p.remarks || "";
@@ -42,7 +75,12 @@ export function isOpeningPayment(p: { orderId: string; remarks?: string }) {
 }
 
 /** Payments clearing carried weekly kharcha (sheet OLD KHARCHA). */
-export function isOldKharchaPayment(p: { orderId: string; remarks?: string }) {
+export function isOldKharchaPayment(p: {
+  orderId: string;
+  remarks?: string;
+  adjustmentType?: string | null;
+}) {
+  if (isBalanceAdjustment(p)) return false;
   if (isCreditPayment(p)) return false;
   const remarks = (p.remarks || "").toLowerCase();
   return (
@@ -52,9 +90,14 @@ export function isOldKharchaPayment(p: { orderId: string; remarks?: string }) {
   );
 }
 
-export type PaymentKind = "opening" | "old_kharcha" | "credit" | "bill";
+export type PaymentKind = "opening" | "old_kharcha" | "credit" | "bill" | "adjustment";
 
-export function paymentKind(p: { orderId: string; remarks?: string }): PaymentKind {
+export function paymentKind(p: {
+  orderId: string;
+  remarks?: string;
+  adjustmentType?: string | null;
+}): PaymentKind {
+  if (isBalanceAdjustment(p)) return "adjustment";
   if (isCreditPayment(p)) return "credit";
   if (isOldKharchaPayment(p)) return "old_kharcha";
   if (isOpeningPayment(p) || p.orderId === OPENING_ORDER_ID) return "opening";
@@ -63,14 +106,35 @@ export function paymentKind(p: { orderId: string; remarks?: string }): PaymentKi
 
 /** Human label for a kharcha row in Transactions. */
 export function paymentLabel(
-  p: { orderId: string; remarks?: string },
+  p: { orderId: string; remarks?: string; adjustmentType?: string | null },
   orderNameById: Map<string, string>
 ): string {
   const kind = paymentKind(p);
+  if (kind === "adjustment") {
+    return p.adjustmentType === "increase"
+      ? "Balance increase"
+      : "Balance decrease";
+  }
   if (kind === "opening") return "Opening balance (purana baaki)";
   if (kind === "old_kharcha") return "Old kharcha (carry)";
   if (kind === "credit") return "Credit / advance";
   return orderNameById.get(p.orderId) || "Week kharcha";
+}
+
+/** Signed effect on Total Remaining for a payment row (adjustments only; pays are −). */
+export function paymentRemainingDelta(p: {
+  amount?: number;
+  orderId: string;
+  remarks?: string;
+  adjustmentType?: string | null;
+}): number {
+  const amt = Math.max(0, p.amount || 0);
+  if (isBalanceAdjustment(p)) {
+    return p.adjustmentType === "increase" ? amt : -amt;
+  }
+  if (paymentKind(p) === "bill") return 0;
+  if (paymentKind(p) === "credit") return 0;
+  return -amt;
 }
 
 /** Default remarks written when admin leaves the note blank — hide these in the UI. */
@@ -228,7 +292,14 @@ export async function payKaarigerKharcha(opts: {
 
   const paidByOrder = new Map<string, number>();
   payments.forEach((p) => {
-    if (isCreditPayment(p) || isOpeningPayment(p) || isOldKharchaPayment(p)) return;
+    if (
+      isBalanceAdjustment(p) ||
+      isCreditPayment(p) ||
+      isOpeningPayment(p) ||
+      isOldKharchaPayment(p)
+    ) {
+      return;
+    }
     paidByOrder.set(p.orderId, (paidByOrder.get(p.orderId) || 0) + p.amount);
   });
 
@@ -419,5 +490,87 @@ export async function payKaarigerKharcha(opts: {
     kharchaBoxAfter: 0,
     remainingAfter,
     target: "remaining",
+  };
+}
+
+/**
+ * Manual Total Remaining adjustment.
+ * Writes a ledger row in `kaariger_payments` and updates `employees.openingBalance`
+ * in one Firestore transaction. Does not touch bills, week kharcha, or credit.
+ */
+export async function adjustKaarigerRemaining(opts: {
+  kaarigerId: string;
+  type: BalanceAdjustmentType;
+  amount: number;
+  reason: string;
+  createdBy: string;
+}): Promise<{
+  message: string;
+  paymentId: string;
+  previousRemaining: number;
+  remainingAfter: number;
+  type: BalanceAdjustmentType;
+  amount: number;
+}> {
+  const amount = Math.round((Number(opts.amount) || 0) * 100) / 100;
+  if (!Number.isFinite(amount) || amount <= 0) {
+    throw new Error("Enter an amount greater than 0.");
+  }
+  const reason = opts.reason.trim();
+  if (!reason) throw new Error("Reason is required for balance adjustments.");
+  if (opts.type !== "increase" && opts.type !== "decrease") {
+    throw new Error("Choose increase or decrease.");
+  }
+  const kaarigerId = opts.kaarigerId.trim();
+  if (!kaarigerId) throw new Error("Kaariger not selected.");
+
+  const db = getDb();
+  const empRef = doc(db, "employees", kaarigerId);
+  const paymentId = uuid();
+  const paymentRef = doc(db, "kaariger_payments", paymentId);
+  const createdAt = Date.now();
+  const date = todayStr();
+  const time = nowTimeStr();
+
+  const result = await runTransaction(db, async (tx) => {
+    const empSnap = await tx.get(empRef);
+    if (!empSnap.exists()) throw new Error("Kaariger not found.");
+    const previousRemaining = (empSnap.data().openingBalance as number) ?? 0;
+    const remainingAfter =
+      opts.type === "increase"
+        ? previousRemaining + amount
+        : previousRemaining - amount;
+
+    tx.set(paymentRef, {
+      id: paymentId,
+      orderId: BALANCE_ADJUST_ORDER_ID,
+      kaarigerId,
+      amount,
+      adjustmentType: opts.type,
+      date,
+      time,
+      createdAt,
+      createdBy: opts.createdBy,
+      remarks: reason,
+      payBatchId: paymentId,
+    });
+    tx.update(empRef, { openingBalance: remainingAfter });
+
+    return { previousRemaining, remainingAfter };
+  });
+
+  const signed =
+    opts.type === "increase"
+      ? `+₹${Math.round(amount).toLocaleString("en-IN")}`
+      : `−₹${Math.round(amount).toLocaleString("en-IN")}`;
+  const message = `Remaining adjusted ${signed} · now ₹${Math.round(result.remainingAfter).toLocaleString("en-IN")}.`;
+
+  return {
+    message,
+    paymentId,
+    previousRemaining: result.previousRemaining,
+    remainingAfter: result.remainingAfter,
+    type: opts.type,
+    amount,
   };
 }

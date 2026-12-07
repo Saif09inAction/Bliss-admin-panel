@@ -12,6 +12,7 @@ import {
   Package,
   Plus,
   Receipt,
+  Scale,
   ShoppingBag,
   Trash2,
   Wallet,
@@ -30,6 +31,8 @@ import {
 } from "@/lib/csv";
 import { exportBillExcel } from "@/lib/bill-export";
 import {
+  adjustKaarigerRemaining,
+  isBalanceAdjustment,
   isCreditPayment,
   isOldKharchaPayment,
   isOpeningPayment,
@@ -62,6 +65,7 @@ import {
 import { settleUnsettledCreditForAllKaarigers, settleUnsettledCreditIntoLiveBill } from "@/lib/settle-credit";
 import { isPendingBillRepair, isRemainingStandaloneRepair } from "@/lib/types";
 import type {
+  BalanceAdjustmentType,
   Employee,
   KaarigerOrder,
   KaarigerPayment,
@@ -134,6 +138,14 @@ export default function HisaabPage() {
   const [payForm, setPayForm] = useState({ amount: "", remarks: "" });
   const [paySaving, setPaySaving] = useState(false);
   const [payMsg, setPayMsg] = useState("");
+  const [showAdjustBalance, setShowAdjustBalance] = useState(false);
+  const [adjustForm, setAdjustForm] = useState<{
+    type: BalanceAdjustmentType;
+    amount: string;
+    reason: string;
+  }>({ type: "increase", amount: "", reason: "" });
+  const [adjustSaving, setAdjustSaving] = useState(false);
+  const [adjustMsg, setAdjustMsg] = useState("");
   const [deletingPaymentId, setDeletingPaymentId] = useState<string | null>(null);
   const [historyOrderId, setHistoryOrderId] = useState("");
   const [attachingRepairId, setAttachingRepairId] = useState<string | null>(null);
@@ -289,6 +301,10 @@ export default function HisaabPage() {
             createdBy: (data.createdBy as string) || "",
             createdAt: (data.createdAt as number) || 0,
             payBatchId: (data.payBatchId as string) || undefined,
+            adjustmentType:
+              data.adjustmentType === "increase" || data.adjustmentType === "decrease"
+                ? data.adjustmentType
+                : undefined,
           } satisfies KaarigerPayment;
         })
         // Newest first (createdAt when present, else date+time).
@@ -558,6 +574,9 @@ export default function HisaabPage() {
     loadKaarigerData(kaarigerId);
     setHistoryOrderId("");
     setShowTransactions(false);
+    setShowAdjustBalance(false);
+    setAdjustForm({ type: "increase", amount: "", reason: "" });
+    setAdjustMsg("");
   }, [kaarigerId]);
 
   async function handleDeleteKaarigerPayment(items: KaarigerPayment[], label: string) {
@@ -621,6 +640,41 @@ export default function HisaabPage() {
       setPayMsg(err instanceof Error ? err.message : "Failed to record kharcha.");
     } finally {
       setPaySaving(false);
+    }
+  }
+
+  async function submitBalanceAdjustment(e: React.FormEvent) {
+    e.preventDefault();
+    if (!session || !kaarigerId || adjustSaving) return;
+    const amount = Number(adjustForm.amount);
+    if (!Number.isFinite(amount) || amount <= 0) {
+      setAdjustMsg("Enter an amount greater than 0.");
+      return;
+    }
+    if (!adjustForm.reason.trim()) {
+      setAdjustMsg("Reason is required.");
+      return;
+    }
+
+    setAdjustSaving(true);
+    setAdjustMsg("");
+    try {
+      const result = await adjustKaarigerRemaining({
+        kaarigerId,
+        type: adjustForm.type,
+        amount,
+        reason: adjustForm.reason,
+        createdBy: session.name,
+      });
+      setPayMsg(result.message);
+      setAdjustForm({ type: "increase", amount: "", reason: "" });
+      setShowAdjustBalance(false);
+      setShowTransactions(true);
+      await Promise.all([loadKaarigerData(kaarigerId), loadKaarigers()]);
+    } catch (err) {
+      setAdjustMsg(err instanceof Error ? err.message : "Adjustment failed.");
+    } finally {
+      setAdjustSaving(false);
     }
   }
 
@@ -807,13 +861,26 @@ export default function HisaabPage() {
   );
   /** One card per Pay click (splits like 10k kharcha + 10k opening stay together). */
   const paymentGroups = useMemo(() => groupPayments(payments), [payments]);
-  const transactionsTotal = allTransactions.reduce((s, t) => s + t.payment.amount, 0);
+  const transactionsTotal = allTransactions
+    .filter((t) => t.kind !== "adjustment")
+    .reduce((s, t) => s + t.payment.amount, 0);
   const billPaidTotal = allTransactions
     .filter((t) => t.kind === "bill")
     .reduce((s, t) => s + t.payment.amount, 0);
   const creditPaidTotal = allTransactions
     .filter((t) => t.kind === "credit")
     .reduce((s, t) => s + t.payment.amount, 0);
+  const adjustmentIncreaseTotal = allTransactions
+    .filter((t) => t.kind === "adjustment" && t.payment.adjustmentType === "increase")
+    .reduce((s, t) => s + t.payment.amount, 0);
+  const adjustmentDecreaseTotal = allTransactions
+    .filter((t) => t.kind === "adjustment" && t.payment.adjustmentType === "decrease")
+    .reduce((s, t) => s + t.payment.amount, 0);
+  const adjustAmountPreview = Math.round((Number(adjustForm.amount) || 0) * 100) / 100;
+  const adjustPreviewRemaining =
+    adjustForm.type === "increase"
+      ? totalRemaining + Math.max(0, adjustAmountPreview)
+      : totalRemaining - Math.max(0, adjustAmountPreview);
 
   const previousHisaabOptions = completedOrders.map((o) => {
     const week = orderWeekMeta(o);
@@ -920,21 +987,42 @@ export default function HisaabPage() {
 
     if (payments.length > 0) {
       rows.push(["TRANSACTIONS"]);
-      rows.push(["Date", "Time", "Type", "Amount", "Remarks", "Created By"]);
+      rows.push(["Date", "Time", "Type", "Direction", "Amount", "Remarks / Reason", "Created By"]);
       const names = new Map(orders.map((o) => [o.id, o.productName]));
       [...payments]
         .sort((a, b) => `${b.date} ${timeSortKey(b.time)}`.localeCompare(`${a.date} ${timeSortKey(a.time)}`))
         .forEach((p) => {
+          const isAdj = isBalanceAdjustment(p);
+          const direction = isAdj
+            ? p.adjustmentType === "increase"
+              ? "Increase remaining"
+              : "Decrease remaining"
+            : "Payment";
+          const signedAmt = isAdj
+            ? p.adjustmentType === "increase"
+              ? Math.round(p.amount)
+              : -Math.round(p.amount)
+            : Math.round(p.amount);
           rows.push([
             p.date,
             formatDisplayTime(p.time),
             paymentLabel(p, names),
-            String(Math.round(p.amount)),
+            direction,
+            String(signedAmt),
             p.remarks || "",
             p.createdBy,
           ]);
         });
-      rows.push(["", "", "TOTAL", String(Math.round(payments.reduce((s, p) => s + p.amount, 0))), "", ""]);
+      const paidOnly = payments.filter((p) => !isBalanceAdjustment(p));
+      rows.push([
+        "",
+        "",
+        "TOTAL PAID",
+        "",
+        String(Math.round(paidOnly.reduce((s, p) => s + p.amount, 0))),
+        "",
+        "",
+      ]);
       rows.push([]);
     }
 
@@ -1068,23 +1156,39 @@ export default function HisaabPage() {
                     {money(totalRemaining)}
                   </p>
                 </button>
-                <button
-                  type="button"
-                  className="btn btn-secondary btn-sm w-full justify-center !bg-white/70"
-                  title="Pay against Total Remaining"
-                  disabled={totalRemaining <= 0 && surplusCredit <= 0}
-                  onClick={(e) => {
-                    e.stopPropagation();
-                    setPayTarget("remaining");
-                    setShowUnifiedPay(true);
-                    setPayOrderId(null);
-                    setPayForm({ amount: "", remarks: "" });
-                    setPayMsg("");
-                  }}
-                >
-                  <IndianRupee className="h-3.5 w-3.5" />
-                  Pay
-                </button>
+                <div className="grid grid-cols-2 gap-1.5">
+                  <button
+                    type="button"
+                    className="btn btn-secondary btn-sm w-full justify-center !bg-white/70"
+                    title="Pay against Total Remaining"
+                    disabled={totalRemaining <= 0 && surplusCredit <= 0}
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      setPayTarget("remaining");
+                      setShowUnifiedPay(true);
+                      setPayOrderId(null);
+                      setPayForm({ amount: "", remarks: "" });
+                      setPayMsg("");
+                    }}
+                  >
+                    <IndianRupee className="h-3.5 w-3.5" />
+                    Pay
+                  </button>
+                  <button
+                    type="button"
+                    className="btn btn-secondary btn-sm w-full justify-center !bg-white/70"
+                    title="Increase or decrease Total Remaining"
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      setShowAdjustBalance(true);
+                      setAdjustForm({ type: "increase", amount: "", reason: "" });
+                      setAdjustMsg("");
+                    }}
+                  >
+                    <Scale className="h-3.5 w-3.5" />
+                    Adjust
+                  </button>
+                </div>
               </div>
               <div className="flex flex-col gap-1.5 rounded-xl bg-jade-soft px-3 py-2 sm:min-w-[9.5rem]">
                 <button
@@ -1172,7 +1276,7 @@ export default function HisaabPage() {
                     All transactions
                   </p>
                   <p className="mt-1 text-sm text-[var(--text-muted)]">
-                    Every payment for this kaariger — opening, bills, and credit. Delete to undo mistaken pays.
+                    Every payment and balance adjustment for this kaariger. Delete to undo mistaken entries.
                   </p>
                 </div>
                 <button
@@ -1184,7 +1288,7 @@ export default function HisaabPage() {
                 </button>
               </div>
 
-              <div className="grid gap-2 sm:grid-cols-2 lg:grid-cols-4">
+              <div className="grid gap-2 sm:grid-cols-2 lg:grid-cols-5">
                 <div className="rounded-xl border border-[var(--border)] bg-[var(--surface-mist)] px-3 py-2.5">
                   <p className="text-[10px] font-bold uppercase tracking-wider text-[var(--text-muted)]">
                     Total paid
@@ -1211,6 +1315,16 @@ export default function HisaabPage() {
                   </p>
                   <p className="font-display text-lg font-bold">{money(creditPaidTotal)}</p>
                 </div>
+                <div className="rounded-xl border border-[var(--border)] bg-[var(--surface-mist)] px-3 py-2.5">
+                  <p className="text-[10px] font-bold uppercase tracking-wider text-[var(--text-muted)]">
+                    Adjustments
+                  </p>
+                  <p className="font-display text-lg font-bold">
+                    <span className="text-jade-deep">+{money(adjustmentIncreaseTotal)}</span>
+                    <span className="mx-1 text-[var(--text-muted)]">/</span>
+                    <span className="text-danger">−{money(adjustmentDecreaseTotal)}</span>
+                  </p>
+                </div>
               </div>
 
               {paymentGroups.length === 0 ? (
@@ -1223,23 +1337,49 @@ export default function HisaabPage() {
                     const creditPart = g.payments
                       .filter((p) => paymentKind(p) === "credit")
                       .reduce((s, p) => s + p.amount, 0);
+                    const isAdjustGroup = g.payments.every((p) => isBalanceAdjustment(p));
+                    const adjustIncrease = g.payments
+                      .filter((p) => isBalanceAdjustment(p) && p.adjustmentType === "increase")
+                      .reduce((s, p) => s + p.amount, 0);
+                    const adjustDecrease = g.payments
+                      .filter((p) => isBalanceAdjustment(p) && p.adjustmentType === "decrease")
+                      .reduce((s, p) => s + p.amount, 0);
                     const isDeleting = g.payments.some((p) => deletingPaymentId === p.id);
                     const notes = Array.from(
                       new Set(
                         g.payments.map((p) => paymentDisplayNote(p)).filter(Boolean)
                       )
                     );
+                    const title = isAdjustGroup
+                      ? adjustIncrease > 0 && adjustDecrease === 0
+                        ? `Increased remaining ${money(adjustIncrease)}`
+                        : adjustDecrease > 0 && adjustIncrease === 0
+                          ? `Decreased remaining ${money(adjustDecrease)}`
+                          : `Balance adjusted ${money(g.total)}`
+                      : `Paid ${money(g.total)}`;
+                    const signedLabel = isAdjustGroup
+                      ? adjustIncrease > 0 && adjustDecrease === 0
+                        ? `+${money(adjustIncrease)}`
+                        : adjustDecrease > 0 && adjustIncrease === 0
+                          ? `−${money(adjustDecrease)}`
+                          : money(adjustIncrease - adjustDecrease)
+                      : `−${money(g.total)}`;
+                    const signedClass = isAdjustGroup
+                      ? adjustIncrease > 0 && adjustDecrease === 0
+                        ? "text-jade-deep"
+                        : "text-danger"
+                      : "text-danger";
                     return (
                       <div key={g.id} className="flex items-start justify-between gap-3 p-3 text-sm">
                         <div className="min-w-0">
-                          <p className="font-semibold">Paid {money(g.total)}</p>
+                          <p className="font-semibold">{title}</p>
                           <p className="mt-0.5 text-xs text-[var(--text-muted)]">
                             {formatDisplayDate(g.date)} · {formatDisplayTime(g.time)}
                             {g.createdBy ? ` · by ${g.createdBy}` : ""}
                           </p>
                           {notes.length > 0 && (
                             <p className="mt-1 text-xs text-[var(--text)]">
-                              Note: {notes.join(" · ")}
+                              {isAdjustGroup ? "Reason" : "Note"}: {notes.join(" · ")}
                             </p>
                           )}
                           {g.payments.length > 1 && (
@@ -1262,8 +1402,8 @@ export default function HisaabPage() {
                           )}
                         </div>
                         <div className="flex shrink-0 flex-col items-end gap-2">
-                          <p className="font-display text-lg font-bold text-danger">
-                            −{money(g.total)}
+                          <p className={`font-display text-lg font-bold ${signedClass}`}>
+                            {signedLabel}
                           </p>
                           <button
                             type="button"
@@ -1810,6 +1950,141 @@ export default function HisaabPage() {
                 repairs={repairs}
               />
             </div>
+          </div>
+        </>
+      )}
+
+      {showAdjustBalance && (
+        <>
+          <div
+            className="fixed inset-0 z-50 bg-black/40"
+            onClick={() => {
+              if (!adjustSaving) setShowAdjustBalance(false);
+            }}
+          />
+          <div className="fixed inset-0 z-50 flex items-center justify-center p-4">
+            <form
+              onSubmit={submitBalanceAdjustment}
+              className="surface w-full max-w-sm space-y-4 p-5"
+              onClick={(e) => e.stopPropagation()}
+            >
+              <div className="flex items-start justify-between">
+                <div>
+                  <h3 className="font-display text-lg font-bold">Adjust Balance</h3>
+                  <p className="text-xs text-[var(--text-muted)]">
+                    Manual change to Total Remaining — kept in Transactions.
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  className="btn-icon"
+                  disabled={adjustSaving}
+                  onClick={() => setShowAdjustBalance(false)}
+                  aria-label="Close"
+                >
+                  <X className="h-4 w-4" />
+                </button>
+              </div>
+
+              <div className="rounded-xl border border-[var(--border)] bg-[var(--surface-mist)] px-3 py-2.5">
+                <p className="text-[10px] font-bold uppercase tracking-wider text-[var(--text-muted)]">
+                  Current remaining
+                </p>
+                <p className="font-display text-xl font-bold text-amber-900">{money(totalRemaining)}</p>
+              </div>
+
+              <div>
+                <label className="label">Adjustment type</label>
+                <div className="grid grid-cols-2 gap-2">
+                  <button
+                    type="button"
+                    className={`btn btn-sm justify-center ${
+                      adjustForm.type === "increase" ? "btn-primary" : "btn-secondary"
+                    }`}
+                    disabled={adjustSaving}
+                    onClick={() => setAdjustForm({ ...adjustForm, type: "increase" })}
+                  >
+                    Increase
+                  </button>
+                  <button
+                    type="button"
+                    className={`btn btn-sm justify-center ${
+                      adjustForm.type === "decrease" ? "btn-primary" : "btn-secondary"
+                    }`}
+                    disabled={adjustSaving}
+                    onClick={() => setAdjustForm({ ...adjustForm, type: "decrease" })}
+                  >
+                    Decrease
+                  </button>
+                </div>
+              </div>
+
+              <div>
+                <label className="label">Amount (₹)</label>
+                <input
+                  className="input"
+                  type="text"
+                  inputMode="decimal"
+                  value={adjustForm.amount}
+                  disabled={adjustSaving}
+                  onChange={(e) =>
+                    setAdjustForm({
+                      ...adjustForm,
+                      amount: e.target.value.replace(/[^\d.]/g, ""),
+                    })
+                  }
+                  placeholder="0"
+                  required
+                  autoFocus
+                />
+              </div>
+
+              <div>
+                <label className="label">Reason</label>
+                <input
+                  className="input"
+                  type="text"
+                  value={adjustForm.reason}
+                  disabled={adjustSaving}
+                  onChange={(e) => setAdjustForm({ ...adjustForm, reason: e.target.value })}
+                  placeholder="Why is remaining changing?"
+                  required
+                />
+              </div>
+
+              {adjustAmountPreview > 0 && (
+                <div className="rounded-xl border border-jade/25 bg-jade-soft/40 px-3 py-2.5 text-sm">
+                  <p className="text-[10px] font-bold uppercase tracking-wider text-jade-deep">
+                    After confirmation
+                  </p>
+                  <p className="font-display text-lg font-bold text-jade-deep">
+                    {money(adjustPreviewRemaining)}
+                  </p>
+                  <p className="mt-0.5 text-xs text-[var(--text-muted)]">
+                    {money(totalRemaining)}{" "}
+                    {adjustForm.type === "increase" ? "+" : "−"} {money(adjustAmountPreview)}
+                  </p>
+                </div>
+              )}
+
+              {adjustMsg && (
+                <p className="text-sm text-danger">{adjustMsg}</p>
+              )}
+
+              <div className="flex gap-2 pt-1">
+                <button
+                  type="button"
+                  className="btn btn-secondary flex-1"
+                  disabled={adjustSaving}
+                  onClick={() => setShowAdjustBalance(false)}
+                >
+                  Cancel
+                </button>
+                <button type="submit" className="btn btn-primary flex-1" disabled={adjustSaving}>
+                  {adjustSaving ? "Saving…" : "Confirm"}
+                </button>
+              </div>
+            </form>
           </div>
         </>
       )}

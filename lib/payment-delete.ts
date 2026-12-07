@@ -7,6 +7,7 @@ import {
 } from "firebase/firestore";
 import { getDb } from "@/lib/firebase";
 import {
+  isBalanceAdjustment,
   isCreditPayment,
   isOldKharchaPayment,
   isOpeningPayment,
@@ -60,7 +61,12 @@ export async function deleteKaarigerPayments(
     const amt = Math.max(0, p.amount || 0);
     const kind = paymentKind(p);
 
-    if (kind === "credit" || isCreditPayment(p)) {
+    if (kind === "adjustment" || isBalanceAdjustment(p)) {
+      // Reverse the signed delta on Remaining.
+      openingBalance =
+        p.adjustmentType === "increase" ? openingBalance - amt : openingBalance + amt;
+      needsEmployeeUpdate = true;
+    } else if (kind === "credit" || isCreditPayment(p)) {
       creditBalance = Math.max(0, creditBalance - amt);
       needsEmployeeUpdate = true;
     } else if (kind === "old_kharcha" || isOldKharchaPayment(p)) {

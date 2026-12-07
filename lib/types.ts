@@ -244,6 +244,8 @@ export interface OrderApprovalRecord {
   verifiedAt: number;
 }
 
+export type BalanceAdjustmentType = "increase" | "decrease";
+
 export interface KaarigerPayment {
   id: string;
   orderId: string;
@@ -260,6 +262,11 @@ export interface KaarigerPayment {
    * (e.g. ₹20k split into week kharcha + opening).
    */
   payBatchId?: string;
+  /**
+   * Manual Remaining adjustment (`orderId` = `__balance_adjust__`).
+   * Amount is always positive; direction is in this field.
+   */
+  adjustmentType?: BalanceAdjustmentType;
 }
 
 export type RepairItemType = "RUNNER" | "FITTING" | "ASTAR" | "MATERIAL";
