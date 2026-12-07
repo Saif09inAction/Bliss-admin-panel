@@ -1256,7 +1256,7 @@ export default function HisaabPage() {
                   )}
                 </button>
                 <div className="grid grid-cols-2 gap-1.5">
-                  {weekKharchaBudget > 0 && (
+                  {liveOrder && (
                     <button
                       type="button"
                       className="btn btn-secondary btn-sm w-full justify-center !bg-white/70"
@@ -1277,9 +1277,7 @@ export default function HisaabPage() {
                   {liveOrder && (
                     <button
                       type="button"
-                      className={`btn btn-secondary btn-sm w-full justify-center !bg-white/70 ${
-                        weekKharchaBudget > 0 ? "" : "col-span-2"
-                      }`}
+                      className="btn btn-secondary btn-sm w-full justify-center !bg-white/70"
                       title="Increase or decrease Kharcha box"
                       onClick={(e) => {
                         e.stopPropagation();
@@ -1651,8 +1649,9 @@ export default function HisaabPage() {
                   <button
                     type="button"
                     className="btn btn-primary w-full justify-center"
+                    disabled={!liveOrder}
                     onClick={() => {
-                      setPayTarget(weekKharchaBudget > 0 ? "kharcha" : "remaining");
+                      setPayTarget("kharcha");
                       setShowKharchaBreakdown(false);
                       setShowUnifiedPay(true);
                       setPayOrderId(null);
@@ -1661,7 +1660,7 @@ export default function HisaabPage() {
                     }}
                   >
                     <Plus className="h-4 w-4" />
-                    Add kharcha
+                    Pay kharcha
                   </button>
 
                   <div className="overflow-hidden rounded-2xl border border-jade/25 bg-jade-soft/20">
@@ -2262,7 +2261,7 @@ export default function HisaabPage() {
                 </button>
                 <button type="submit" className="btn btn-primary flex-1" disabled={paySaving}>
                   <Plus className="h-4 w-4" />
-                  {paySaving ? "Saving…" : payTarget === "remaining" ? "Pay Remaining" : "Add Kharcha"}
+                  {paySaving ? "Saving…" : payTarget === "remaining" ? "Pay Remaining" : "Pay Kharcha"}
                 </button>
               </div>
             </form>

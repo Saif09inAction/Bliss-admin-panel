@@ -245,6 +245,8 @@ function hasActiveWeekKharcha(orders: KaarigerOrder[]): KaarigerOrder | null {
 
 /**
  * Pay kharcha / remaining:
+ * - preferTarget === "kharcha" → always hits the live week bill / Kharcha box
+ *   (even if this week's budget is ₹0 — prior left / adjusts still live on the box).
  * - Default: if an active week has kharcha budget → hits Kharcha box only (can overpay).
  * - If no active kharcha, or preferTarget === "remaining" → cuts Total Remaining
  *   (openingBalance / oldKharcha). Extra beyond remaining becomes credit.
@@ -342,10 +344,17 @@ export async function payKaarigerKharcha(opts: {
     paidByOrder.set(p.orderId, (paidByOrder.get(p.orderId) || 0) + p.amount);
   });
 
-  const weekOrder = hasActiveWeekKharcha(orders);
-  // Prefer remaining when forced, or when there is no active week kharcha.
+  // Explicit Kharcha Pay must hit the live bill even when this week's budget is ₹0
+  // (box can still hold prior left / adjustments). Otherwise fall back to Remaining.
+  const liveBill = pickLiveKaarigerBill(orders);
+  const weekOrder =
+    opts.preferTarget === "kharcha" ? liveBill : hasActiveWeekKharcha(orders);
   const payRemaining =
     opts.preferTarget === "remaining" || (opts.preferTarget !== "kharcha" && !weekOrder);
+
+  if (opts.preferTarget === "kharcha" && !weekOrder) {
+    throw new Error("No live week bill to pay against Kharcha box.");
+  }
 
   const note = opts.remarks?.trim() || "";
   const payBatchId = uuid();
