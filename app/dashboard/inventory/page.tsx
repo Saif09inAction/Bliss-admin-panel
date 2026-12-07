@@ -27,12 +27,14 @@ import {
   Pencil,
   Plus,
   RotateCcw,
+  Scale,
   Trash2,
   X,
 } from "lucide-react";
 import { getDb } from "@/lib/firebase";
 import { useAuth } from "@/lib/auth-context";
 import type {
+  BalanceAdjustmentType,
   Employee,
   RawMaterialBill,
   RawMaterialCompany,
@@ -116,17 +118,37 @@ function companyBilledTotal(bills: RawMaterialBill[], companyName: string): numb
     .reduce((s, b) => s + (Number(b.grandTotalAmount) || 0), 0);
 }
 
+function isRawMaterialAdjustment(p: RawMaterialPayment): boolean {
+  return p.adjustmentType === "increase" || p.adjustmentType === "decrease";
+}
+
+/** Net amount that reduces outstanding (payments +, decrease adj +, increase adj −). */
+function paymentNetAgainstOutstanding(p: RawMaterialPayment): number {
+  const amt = Number(p.amount) || 0;
+  if (p.adjustmentType === "increase") return -amt;
+  if (p.adjustmentType === "decrease") return amt;
+  return amt;
+}
+
+function paymentsForCompany(
+  payments: RawMaterialPayment[],
+  company: { id: string; name: string }
+): RawMaterialPayment[] {
+  const key = normCompany(company.name);
+  return payments.filter(
+    (p) =>
+      p.companyId === company.id ||
+      (key && normCompany(p.companyName) === key)
+  );
+}
+
+/** Cash paid only — excludes outstanding adjustments. */
 function companyPaidTotal(
   payments: RawMaterialPayment[],
   company: { id: string; name: string }
 ): number {
-  const key = normCompany(company.name);
-  return payments
-    .filter(
-      (p) =>
-        p.companyId === company.id ||
-        (key && normCompany(p.companyName) === key)
-    )
+  return paymentsForCompany(payments, company)
+    .filter((p) => !isRawMaterialAdjustment(p))
     .reduce((s, p) => s + (Number(p.amount) || 0), 0);
 }
 
@@ -135,7 +157,15 @@ function companyOutstanding(
   payments: RawMaterialPayment[],
   company: { id: string; name: string }
 ): number {
-  return Math.round((companyBilledTotal(bills, company.name) - companyPaidTotal(payments, company)) * 100) / 100;
+  const net = paymentsForCompany(payments, company).reduce(
+    (s, p) => s + paymentNetAgainstOutstanding(p),
+    0
+  );
+  return Math.round((companyBilledTotal(bills, company.name) - net) * 100) / 100;
+}
+
+function adjustmentLabel(type: BalanceAdjustmentType): string {
+  return type === "increase" ? "Outstanding increase" : "Outstanding decrease";
 }
 
 // ─── types for the form ───────────────────────────────────────────────────────
@@ -1331,6 +1361,191 @@ function PayCompanyModal({
   );
 }
 
+function AdjustOutstandingModal({
+  company,
+  bills,
+  payments,
+  saving,
+  onClose,
+  onAdjust,
+}: {
+  company: RawMaterialCompany;
+  bills: RawMaterialBill[];
+  payments: RawMaterialPayment[];
+  saving: boolean;
+  onClose: () => void;
+  onAdjust: (payload: {
+    companyId: string;
+    companyName: string;
+    amount: number;
+    type: BalanceAdjustmentType;
+    reason: string;
+  }) => void;
+}) {
+  const [type, setType] = useState<BalanceAdjustmentType>("increase");
+  const [amount, setAmount] = useState("");
+  const [reason, setReason] = useState("");
+  const [error, setError] = useState("");
+
+  const outstanding = companyOutstanding(bills, payments, company);
+  const amt = Number(amount) || 0;
+  const after =
+    Math.round((type === "increase" ? outstanding + amt : outstanding - amt) * 100) / 100;
+
+  function submit(e: React.FormEvent) {
+    e.preventDefault();
+    if (!Number.isFinite(amt) || amt <= 0) {
+      setError("Enter an amount greater than 0.");
+      return;
+    }
+    if (!reason.trim()) {
+      setError("Reason is required.");
+      return;
+    }
+    setError("");
+    onAdjust({
+      companyId: company.id,
+      companyName: company.name,
+      amount: Math.round(amt * 100) / 100,
+      type,
+      reason: reason.trim(),
+    });
+  }
+
+  return (
+    <>
+      <div
+        className="fixed inset-0 z-50 bg-black/50 backdrop-blur-sm"
+        onClick={() => {
+          if (!saving) onClose();
+        }}
+      />
+      <div className="fixed inset-0 z-50 flex items-center justify-center p-4">
+        <form
+          onSubmit={submit}
+          className="w-full max-w-sm space-y-4 rounded-2xl bg-[var(--surface-raised)] p-5 shadow-2xl"
+          onClick={(e) => e.stopPropagation()}
+        >
+          <div className="flex items-start justify-between gap-3">
+            <div>
+              <h3 className="font-display text-lg font-bold">Adjust Outstanding</h3>
+              <p className="text-xs text-[var(--text-muted)]">
+                Manual change for {company.name} — kept in Transactions.
+              </p>
+            </div>
+            <button
+              type="button"
+              className="btn-icon"
+              disabled={saving}
+              onClick={onClose}
+              aria-label="Close"
+            >
+              <X size={18} />
+            </button>
+          </div>
+
+          <div className="rounded-xl border border-amber-200 bg-amber-50/60 px-3 py-2.5">
+            <p className="text-[10px] font-bold uppercase tracking-wider text-amber-900/70">
+              Current outstanding
+            </p>
+            <p
+              className={`font-display text-xl font-bold ${
+                outstanding > 0 ? "text-danger" : "text-[var(--jade-deep)]"
+              }`}
+            >
+              {rupee(outstanding)}
+            </p>
+          </div>
+
+          <div>
+            <label className="label">Adjustment type</label>
+            <div className="grid grid-cols-2 gap-2">
+              <button
+                type="button"
+                className={`btn btn-sm justify-center ${
+                  type === "increase" ? "btn-primary" : "btn-secondary"
+                }`}
+                disabled={saving}
+                onClick={() => setType("increase")}
+              >
+                Increase
+              </button>
+              <button
+                type="button"
+                className={`btn btn-sm justify-center ${
+                  type === "decrease" ? "btn-primary" : "btn-secondary"
+                }`}
+                disabled={saving}
+                onClick={() => setType("decrease")}
+              >
+                Decrease
+              </button>
+            </div>
+          </div>
+
+          <div>
+            <label className="label">Amount (₹)</label>
+            <input
+              className="input"
+              type="text"
+              inputMode="decimal"
+              value={amount}
+              disabled={saving}
+              onChange={(e) => setAmount(e.target.value.replace(/[^\d.]/g, ""))}
+              placeholder="0"
+              required
+              autoFocus
+            />
+          </div>
+
+          <div>
+            <label className="label">Reason</label>
+            <input
+              className="input"
+              type="text"
+              value={reason}
+              disabled={saving}
+              onChange={(e) => setReason(e.target.value)}
+              placeholder="Why is outstanding changing?"
+              required
+            />
+          </div>
+
+          {amt > 0 && (
+            <div className="rounded-xl border border-[var(--jade)]/25 bg-[var(--jade-soft)]/40 px-3 py-2.5 text-sm">
+              <p className="text-[10px] font-bold uppercase tracking-wider text-[var(--jade-deep)]">
+                After confirmation
+              </p>
+              <p className="font-display text-lg font-bold text-[var(--jade-deep)]">
+                {rupee(after)}
+              </p>
+              <p className="mt-0.5 text-xs text-[var(--text-muted)]">
+                {rupee(outstanding)} {type === "increase" ? "+" : "−"} {rupee(amt)}
+              </p>
+            </div>
+          )}
+
+          {error && <p className="text-sm text-danger">{error}</p>}
+
+          <div className="flex gap-2 pt-1">
+            <button
+              type="button"
+              className="btn btn-secondary flex-1"
+              disabled={saving}
+              onClick={onClose}
+            >
+              Cancel
+            </button>
+            <button type="submit" className="btn btn-primary flex-1" disabled={saving}>
+              {saving ? "Saving…" : "Confirm"}
+            </button>
+          </div>
+        </form>
+      </div>
+    </>
+  );
+}
+
 function EditPaymentModal({
   payment,
   companies,
@@ -1350,6 +1565,7 @@ function EditPaymentModal({
     remarks: string;
   }) => void;
 }) {
+  const isAdj = isRawMaterialAdjustment(payment);
   const [companyId, setCompanyId] = useState(payment.companyId);
   const [amount, setAmount] = useState(String(payment.amount));
   const [date, setDate] = useState(payment.date);
@@ -1365,7 +1581,11 @@ function EditPaymentModal({
       return;
     }
     if (payAmt <= 0) {
-      alert("Enter a payment amount greater than 0.");
+      alert("Enter an amount greater than 0.");
+      return;
+    }
+    if (isAdj && !remarks.trim()) {
+      alert("Reason is required for adjustments.");
       return;
     }
     onSave({
@@ -1386,12 +1606,21 @@ function EditPaymentModal({
           onClick={(e) => e.stopPropagation()}
         >
           <div className="flex items-center justify-between border-b border-[var(--border)] px-5 py-4">
-            <h3 className="font-display text-lg font-bold">Edit payment</h3>
+            <h3 className="font-display text-lg font-bold">
+              {isAdj ? "Edit adjustment" : "Edit payment"}
+            </h3>
             <button type="button" className="btn-icon" onClick={onClose} aria-label="Close">
               <X size={18} />
             </button>
           </div>
           <form onSubmit={submit} className="space-y-4 p-5">
+            {isAdj && payment.adjustmentType && (
+              <div className="rounded-xl border border-[var(--border)] bg-[var(--surface-mist)] px-3 py-2 text-sm">
+                <span className="font-semibold text-[var(--text)]">
+                  {adjustmentLabel(payment.adjustmentType)}
+                </span>
+              </div>
+            )}
             <div>
               <label className="label">Company</label>
               <select
@@ -1399,6 +1628,7 @@ function EditPaymentModal({
                 value={companyId}
                 onChange={(e) => setCompanyId(e.target.value)}
                 required
+                disabled={isAdj}
               >
                 {companies.map((c) => (
                   <option key={c.id} value={c.id}>
@@ -1433,11 +1663,12 @@ function EditPaymentModal({
               />
             </div>
             <div>
-              <label className="label">Remarks</label>
+              <label className="label">{isAdj ? "Reason" : "Remarks"}</label>
               <input
                 className="input"
                 value={remarks}
                 onChange={(e) => setRemarks(e.target.value)}
+                required={isAdj}
               />
             </div>
             <div className="flex justify-end gap-2">
@@ -1464,6 +1695,7 @@ function CompanyDetailView({
   onBack,
   onViewBill,
   onPay,
+  onAdjust,
   onEditPayment,
   onDeletePayment,
 }: {
@@ -1473,6 +1705,7 @@ function CompanyDetailView({
   onBack: () => void;
   onViewBill: (bill: RawMaterialBill) => void;
   onPay: () => void;
+  onAdjust: () => void;
   onEditPayment: (p: RawMaterialPayment) => void;
   onDeletePayment: (p: RawMaterialPayment) => void;
 }) {
@@ -1507,6 +1740,9 @@ function CompanyDetailView({
   const paid = companyPaidTotal(payments, company);
   const outstanding = companyOutstanding(bills, payments, company);
 
+  const paymentCount = companyPayments.filter((p) => !isRawMaterialAdjustment(p)).length;
+  const adjustCount = companyPayments.filter((p) => isRawMaterialAdjustment(p)).length;
+
   return (
     <div className="space-y-4">
       <div className="flex flex-wrap items-center gap-2">
@@ -1514,7 +1750,11 @@ function CompanyDetailView({
           <ArrowLeft size={14} />
           Back
         </button>
-        <button type="button" className="btn btn-primary btn-sm ml-auto" onClick={onPay}>
+        <button type="button" className="btn btn-secondary btn-sm ml-auto" onClick={onAdjust}>
+          <Scale size={14} />
+          Adjust
+        </button>
+        <button type="button" className="btn btn-primary btn-sm" onClick={onPay}>
           <Banknote size={14} />
           Pay
         </button>
@@ -1529,7 +1769,10 @@ function CompanyDetailView({
             <h3 className="font-display text-xl font-bold">{company.name}</h3>
             <p className="text-sm text-[var(--text-muted)]">
               {companyBills.length} bill{companyBills.length !== 1 ? "s" : ""} ·{" "}
-              {companyPayments.length} payment{companyPayments.length !== 1 ? "s" : ""}
+              {paymentCount} payment{paymentCount !== 1 ? "s" : ""}
+              {adjustCount > 0
+                ? ` · ${adjustCount} adjustment${adjustCount !== 1 ? "s" : ""}`
+                : ""}
             </p>
           </div>
         </div>
@@ -1626,7 +1869,7 @@ function CompanyDetailView({
         </div>
         {companyPayments.length === 0 ? (
           <p className="px-4 py-10 text-center text-sm text-[var(--text-muted)]">
-            No payments yet. Tap Pay to record one.
+            No payments yet. Tap Pay or Adjust to record one.
           </p>
         ) : (
           <div className="overflow-x-auto">
@@ -1634,6 +1877,7 @@ function CompanyDetailView({
               <thead>
                 <tr>
                   <th>Date</th>
+                  <th>Type</th>
                   <th>Amount</th>
                   <th>Remarks</th>
                   <th>By</th>
@@ -1641,34 +1885,56 @@ function CompanyDetailView({
                 </tr>
               </thead>
               <tbody>
-                {companyPayments.map((p) => (
-                  <tr key={p.id}>
-                    <td className="text-[var(--text-muted)]">{fmtDate(p.date)}</td>
-                    <td className="font-bold text-[var(--jade-deep)]">{rupee(p.amount)}</td>
-                    <td className="text-[var(--text-muted)]">{p.remarks || "—"}</td>
-                    <td className="text-[var(--text-muted)]">{p.createdBy || "—"}</td>
-                    <td className="text-right">
-                      <div className="inline-flex gap-1">
-                        <button
-                          type="button"
-                          className="btn-icon !h-8 !w-8"
-                          title="Edit"
-                          onClick={() => onEditPayment(p)}
-                        >
-                          <Pencil size={14} />
-                        </button>
-                        <button
-                          type="button"
-                          className="btn-icon !h-8 !w-8 hover:!border-danger hover:!bg-red-50 hover:!text-danger"
-                          title="Delete"
-                          onClick={() => onDeletePayment(p)}
-                        >
-                          <Trash2 size={14} />
-                        </button>
-                      </div>
-                    </td>
-                  </tr>
-                ))}
+                {companyPayments.map((p) => {
+                  const isAdj = isRawMaterialAdjustment(p);
+                  const amountClass =
+                    isAdj && p.adjustmentType === "increase"
+                      ? "text-danger"
+                      : "text-[var(--jade-deep)]";
+                  return (
+                    <tr key={p.id}>
+                      <td className="text-[var(--text-muted)]">{fmtDate(p.date)}</td>
+                      <td>
+                        {isAdj && p.adjustmentType ? (
+                          <span className="text-xs font-semibold text-[var(--text)]">
+                            {adjustmentLabel(p.adjustmentType)}
+                          </span>
+                        ) : (
+                          <span className="text-xs font-semibold text-[var(--jade-deep)]">
+                            Payment
+                          </span>
+                        )}
+                      </td>
+                      <td className={`font-bold ${amountClass}`}>
+                        {isAdj && p.adjustmentType === "increase" ? "+" : ""}
+                        {isAdj && p.adjustmentType === "decrease" ? "−" : ""}
+                        {rupee(p.amount)}
+                      </td>
+                      <td className="text-[var(--text-muted)]">{p.remarks || "—"}</td>
+                      <td className="text-[var(--text-muted)]">{p.createdBy || "—"}</td>
+                      <td className="text-right">
+                        <div className="inline-flex gap-1">
+                          <button
+                            type="button"
+                            className="btn-icon !h-8 !w-8"
+                            title="Edit"
+                            onClick={() => onEditPayment(p)}
+                          >
+                            <Pencil size={14} />
+                          </button>
+                          <button
+                            type="button"
+                            className="btn-icon !h-8 !w-8 hover:!border-danger hover:!bg-red-50 hover:!text-danger"
+                            title="Delete"
+                            onClick={() => onDeletePayment(p)}
+                          >
+                            <Trash2 size={14} />
+                          </button>
+                        </div>
+                      </td>
+                    </tr>
+                  );
+                })}
               </tbody>
             </table>
           </div>
@@ -1693,6 +1959,7 @@ export default function RawMaterialPage() {
   const [showAddModal, setShowAddModal] = useState(false);
   const [showCompaniesModal, setShowCompaniesModal] = useState(false);
   const [showPayModal, setShowPayModal] = useState(false);
+  const [showAdjustModal, setShowAdjustModal] = useState(false);
   const [saving, setSaving] = useState(false);
   const [viewBill, setViewBill] = useState<RawMaterialBill | null>(null);
   const [editBill, setEditBill] = useState<RawMaterialBill | null>(null);
@@ -1774,6 +2041,10 @@ export default function RawMaterialPage() {
               createdAt: (data.createdAt as number) || 0,
               createdBy: (data.createdBy as string) || "",
               updatedAt: (data.updatedAt as number) || undefined,
+              adjustmentType:
+                data.adjustmentType === "increase" || data.adjustmentType === "decrease"
+                  ? (data.adjustmentType as BalanceAdjustmentType)
+                  : undefined,
             } satisfies RawMaterialPayment;
           })
           .sort((a, b) => {
@@ -2066,6 +2337,36 @@ export default function RawMaterialPage() {
     }
   }
 
+  async function handleAdjustOutstanding(payload: {
+    companyId: string;
+    companyName: string;
+    amount: number;
+    type: BalanceAdjustmentType;
+    reason: string;
+  }) {
+    setSaving(true);
+    try {
+      const id = uuid();
+      const payment: RawMaterialPayment = {
+        id,
+        companyId: payload.companyId,
+        companyName: payload.companyName,
+        amount: payload.amount,
+        date: today(),
+        remarks: payload.reason,
+        createdAt: Date.now(),
+        createdBy: session?.name || "Admin",
+        adjustmentType: payload.type,
+      };
+      await setDoc(doc(getDb(), "raw_material_payments", id), payment);
+      setShowAdjustModal(false);
+    } catch (err) {
+      alert(err instanceof Error ? err.message : "Failed to save adjustment.");
+    } finally {
+      setSaving(false);
+    }
+  }
+
   async function handleUpdatePayment(payload: {
     companyId: string;
     companyName: string;
@@ -2199,6 +2500,7 @@ export default function RawMaterialPage() {
             setPayPrefillCompanyId(detailCompany.id || undefined);
             setShowPayModal(true);
           }}
+          onAdjust={() => setShowAdjustModal(true)}
           onEditPayment={setEditPayment}
           onDeletePayment={setDeletePayment}
         />
@@ -2641,6 +2943,7 @@ export default function RawMaterialPage() {
                   <tr>
                     <th>Date</th>
                     <th>Company</th>
+                    <th>Type</th>
                     <th>Amount</th>
                     <th>Remarks</th>
                     <th>By</th>
@@ -2650,50 +2953,72 @@ export default function RawMaterialPage() {
                 <tbody>
                   {filteredPayments.length === 0 ? (
                     <tr>
-                      <td colSpan={6} className="py-12 text-center text-sm text-[var(--text-muted)]">
+                      <td colSpan={7} className="py-12 text-center text-sm text-[var(--text-muted)]">
                         {search || dateFrom || dateTo
                           ? "No payments match your search."
                           : "No payments yet. Tap Pay to record a company payment."}
                       </td>
                     </tr>
                   ) : (
-                    filteredPayments.map((p) => (
-                      <tr key={p.id}>
-                        <td className="text-[var(--text-muted)]">{fmtDate(p.date)}</td>
-                        <td>
-                          <button
-                            type="button"
-                            className="font-semibold text-[var(--jade-deep)] underline-offset-2 hover:underline"
-                            onClick={() => openCompanyDetail(p.companyName)}
-                          >
-                            {p.companyName}
-                          </button>
-                        </td>
-                        <td className="font-bold text-[var(--jade-deep)]">{rupee(p.amount)}</td>
-                        <td className="text-[var(--text-muted)]">{p.remarks || "—"}</td>
-                        <td className="text-[var(--text-muted)]">{p.createdBy || "—"}</td>
-                        <td className="text-right">
-                          <div className="inline-flex gap-1">
+                    filteredPayments.map((p) => {
+                      const isAdj = isRawMaterialAdjustment(p);
+                      const amountClass =
+                        isAdj && p.adjustmentType === "increase"
+                          ? "text-danger"
+                          : "text-[var(--jade-deep)]";
+                      return (
+                        <tr key={p.id}>
+                          <td className="text-[var(--text-muted)]">{fmtDate(p.date)}</td>
+                          <td>
                             <button
                               type="button"
-                              className="btn-icon !h-8 !w-8"
-                              title="Edit"
-                              onClick={() => setEditPayment(p)}
+                              className="font-semibold text-[var(--jade-deep)] underline-offset-2 hover:underline"
+                              onClick={() => openCompanyDetail(p.companyName)}
                             >
-                              <Pencil size={14} />
+                              {p.companyName}
                             </button>
-                            <button
-                              type="button"
-                              className="btn-icon !h-8 !w-8 hover:!border-danger hover:!bg-red-50 hover:!text-danger"
-                              title="Delete"
-                              onClick={() => setDeletePayment(p)}
-                            >
-                              <Trash2 size={14} />
-                            </button>
-                          </div>
-                        </td>
-                      </tr>
-                    ))
+                          </td>
+                          <td>
+                            {isAdj && p.adjustmentType ? (
+                              <span className="text-xs font-semibold">
+                                {adjustmentLabel(p.adjustmentType)}
+                              </span>
+                            ) : (
+                              <span className="text-xs font-semibold text-[var(--jade-deep)]">
+                                Payment
+                              </span>
+                            )}
+                          </td>
+                          <td className={`font-bold ${amountClass}`}>
+                            {isAdj && p.adjustmentType === "increase" ? "+" : ""}
+                            {isAdj && p.adjustmentType === "decrease" ? "−" : ""}
+                            {rupee(p.amount)}
+                          </td>
+                          <td className="text-[var(--text-muted)]">{p.remarks || "—"}</td>
+                          <td className="text-[var(--text-muted)]">{p.createdBy || "—"}</td>
+                          <td className="text-right">
+                            <div className="inline-flex gap-1">
+                              <button
+                                type="button"
+                                className="btn-icon !h-8 !w-8"
+                                title="Edit"
+                                onClick={() => setEditPayment(p)}
+                              >
+                                <Pencil size={14} />
+                              </button>
+                              <button
+                                type="button"
+                                className="btn-icon !h-8 !w-8 hover:!border-danger hover:!bg-red-50 hover:!text-danger"
+                                title="Delete"
+                                onClick={() => setDeletePayment(p)}
+                              >
+                                <Trash2 size={14} />
+                              </button>
+                            </div>
+                          </td>
+                        </tr>
+                      );
+                    })
                   )}
                 </tbody>
               </table>
@@ -2796,6 +3121,17 @@ export default function RawMaterialPage() {
         />
       )}
 
+      {showAdjustModal && detailCompany && (
+        <AdjustOutstandingModal
+          company={detailCompany}
+          bills={bills}
+          payments={payments}
+          saving={saving}
+          onClose={() => setShowAdjustModal(false)}
+          onAdjust={handleAdjustOutstanding}
+        />
+      )}
+
       {editPayment && (
         <EditPaymentModal
           payment={editPayment}
@@ -2818,11 +3154,26 @@ export default function RawMaterialPage() {
               onClick={(e) => e.stopPropagation()}
             >
               <div className="space-y-4 p-5">
-                <h3 className="font-display text-lg font-bold">Delete payment?</h3>
+                <h3 className="font-display text-lg font-bold">
+                  {isRawMaterialAdjustment(deletePayment)
+                    ? "Delete adjustment?"
+                    : "Delete payment?"}
+                </h3>
                 <p className="text-sm text-[var(--text-muted)]">
-                  Remove {rupee(deletePayment.amount)} paid to{" "}
-                  <strong>{deletePayment.companyName}</strong> on {fmtDate(deletePayment.date)}?
-                  Outstanding will increase again.
+                  {isRawMaterialAdjustment(deletePayment) ? (
+                    <>
+                      Remove {rupee(deletePayment.amount)}{" "}
+                      {deletePayment.adjustmentType === "increase" ? "increase" : "decrease"} for{" "}
+                      <strong>{deletePayment.companyName}</strong> on{" "}
+                      {fmtDate(deletePayment.date)}? Outstanding will reverse.
+                    </>
+                  ) : (
+                    <>
+                      Remove {rupee(deletePayment.amount)} paid to{" "}
+                      <strong>{deletePayment.companyName}</strong> on{" "}
+                      {fmtDate(deletePayment.date)}? Outstanding will increase again.
+                    </>
+                  )}
                 </p>
                 <div className="flex justify-end gap-2">
                   <button

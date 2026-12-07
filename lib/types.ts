@@ -542,6 +542,12 @@ export interface RawMaterialPayment {
   createdAt: number;
   createdBy: string;
   updatedAt?: number;
+  /**
+   * Manual Outstanding adjustment (same pattern as Hisaab Remaining/Kharcha).
+   * Amount is always positive; direction is in this field.
+   * increase → outstanding goes up; decrease → outstanding goes down.
+   */
+  adjustmentType?: BalanceAdjustmentType;
 }
 
 // ─── Bill Report ─────────────────────────────────────────────────────────────
