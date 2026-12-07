@@ -31,11 +31,14 @@ import {
 } from "@/lib/csv";
 import { exportBillExcel } from "@/lib/bill-export";
 import {
+  adjustKaarigerKharcha,
   adjustKaarigerRemaining,
   isBalanceAdjustment,
   isCreditPayment,
+  isKharchaAdjustment,
   isOldKharchaPayment,
   isOpeningPayment,
+  isRemainingAdjustment,
   groupPayments,
   orderNetDeal,
   payKaarigerKharcha,
@@ -46,6 +49,7 @@ import {
 import {
   buildHisaabLedger,
   grossOpeningBeforePays,
+  kharchaAdjustByOrderMap,
   liveKharchaCarryIn,
   orderKharchaBalance,
   orderWeekMeta,
@@ -66,6 +70,7 @@ import { settleUnsettledCreditForAllKaarigers, settleUnsettledCreditIntoLiveBill
 import { isPendingBillRepair, isRemainingStandaloneRepair } from "@/lib/types";
 import type {
   BalanceAdjustmentType,
+  BalanceAdjustTarget,
   Employee,
   KaarigerOrder,
   KaarigerPayment,
@@ -140,10 +145,11 @@ export default function HisaabPage() {
   const [payMsg, setPayMsg] = useState("");
   const [showAdjustBalance, setShowAdjustBalance] = useState(false);
   const [adjustForm, setAdjustForm] = useState<{
+    target: BalanceAdjustTarget;
     type: BalanceAdjustmentType;
     amount: string;
     reason: string;
-  }>({ type: "increase", amount: "", reason: "" });
+  }>({ target: "remaining", type: "increase", amount: "", reason: "" });
   const [adjustSaving, setAdjustSaving] = useState(false);
   const [adjustMsg, setAdjustMsg] = useState("");
   const [deletingPaymentId, setDeletingPaymentId] = useState<string | null>(null);
@@ -305,6 +311,12 @@ export default function HisaabPage() {
               data.adjustmentType === "increase" || data.adjustmentType === "decrease"
                 ? data.adjustmentType
                 : undefined,
+            adjustTarget:
+              data.adjustTarget === "kharcha" || data.adjustTarget === "remaining"
+                ? data.adjustTarget
+                : data.orderId === "__balance_adjust__"
+                  ? "remaining"
+                  : undefined,
           } satisfies KaarigerPayment;
         })
         // Newest first (createdAt when present, else date+time).
@@ -575,7 +587,7 @@ export default function HisaabPage() {
     setHistoryOrderId("");
     setShowTransactions(false);
     setShowAdjustBalance(false);
-    setAdjustForm({ type: "increase", amount: "", reason: "" });
+    setAdjustForm({ target: "remaining", type: "increase", amount: "", reason: "" });
     setAdjustMsg("");
   }, [kaarigerId]);
 
@@ -659,15 +671,31 @@ export default function HisaabPage() {
     setAdjustSaving(true);
     setAdjustMsg("");
     try {
-      const result = await adjustKaarigerRemaining({
-        kaarigerId,
-        type: adjustForm.type,
-        amount,
-        reason: adjustForm.reason,
-        createdBy: session.name,
-      });
-      setPayMsg(result.message);
-      setAdjustForm({ type: "increase", amount: "", reason: "" });
+      if (adjustForm.target === "kharcha") {
+        const live = pickLiveKaarigerBill(orders);
+        if (!live) throw new Error("No live week bill to adjust.");
+        const result = await adjustKaarigerKharcha({
+          kaarigerId,
+          liveOrderId: live.id,
+          type: adjustForm.type,
+          amount,
+          reason: adjustForm.reason,
+          createdBy: session.name,
+          orders,
+          payments,
+        });
+        setPayMsg(result.message);
+      } else {
+        const result = await adjustKaarigerRemaining({
+          kaarigerId,
+          type: adjustForm.type,
+          amount,
+          reason: adjustForm.reason,
+          createdBy: session.name,
+        });
+        setPayMsg(result.message);
+      }
+      setAdjustForm({ target: "remaining", type: "increase", amount: "", reason: "" });
       setShowAdjustBalance(false);
       setShowTransactions(true);
       await Promise.all([loadKaarigerData(kaarigerId), loadKaarigers()]);
@@ -683,6 +711,7 @@ export default function HisaabPage() {
 
   /** Same filter as resolveKharchaCarryInMap — week box pays only, never opening/credit/old. */
   const orderPaidMap = useMemo(() => paidByOrderMap(payments), [payments]);
+  const orderAdjustMap = useMemo(() => kharchaAdjustByOrderMap(payments), [payments]);
 
   // Newest bill stays on the main hisaab. Older bills move to
   // "See previous hisaab" only after a newer bill is created.
@@ -696,9 +725,10 @@ export default function HisaabPage() {
     return liveKharchaCarryIn(
       liveOrder,
       previous,
-      orderPaidMap.get(previous?.id || "") || 0
+      orderPaidMap.get(previous?.id || "") || 0,
+      orderAdjustMap.get(previous?.id || "") || 0
     );
-  }, [liveOrder, completedOrders, orderPaidMap]);
+  }, [liveOrder, completedOrders, orderPaidMap, orderAdjustMap]);
 
   // Persist live carry only — leave older settled weeks untouched.
   useEffect(() => {
@@ -747,7 +777,13 @@ export default function HisaabPage() {
       0
     );
     const balance = activeOrders.reduce(
-      (s, o) => s + orderKharchaBalance(o, orderPaidMap.get(o.id) || 0),
+      (s, o) =>
+        s +
+        orderKharchaBalance(
+          o,
+          orderPaidMap.get(o.id) || 0,
+          orderAdjustMap.get(o.id) || 0
+        ),
       0
     );
     return {
@@ -759,7 +795,7 @@ export default function HisaabPage() {
       paid: paidCash + priorOverpayApplied,
       balance,
     };
-  }, [activeOrders, orderPaidMap]);
+  }, [activeOrders, orderPaidMap, orderAdjustMap]);
 
   // Opening (old pending + bill closings) − credit − repairs = Total Remaining.
   // Can be negative when kharcha / pays exceed ADD. Do not floor at 0.
@@ -877,10 +913,12 @@ export default function HisaabPage() {
     .filter((t) => t.kind === "adjustment" && t.payment.adjustmentType === "decrease")
     .reduce((s, t) => s + t.payment.amount, 0);
   const adjustAmountPreview = Math.round((Number(adjustForm.amount) || 0) * 100) / 100;
-  const adjustPreviewRemaining =
+  const adjustPreviewCurrent =
+    adjustForm.target === "kharcha" ? kharchaRemaining : totalRemaining;
+  const adjustPreviewAfter =
     adjustForm.type === "increase"
-      ? totalRemaining + Math.max(0, adjustAmountPreview)
-      : totalRemaining - Math.max(0, adjustAmountPreview);
+      ? adjustPreviewCurrent + Math.max(0, adjustAmountPreview)
+      : adjustPreviewCurrent - Math.max(0, adjustAmountPreview);
 
   const previousHisaabOptions = completedOrders.map((o) => {
     const week = orderWeekMeta(o);
@@ -993,10 +1031,15 @@ export default function HisaabPage() {
         .sort((a, b) => `${b.date} ${timeSortKey(b.time)}`.localeCompare(`${a.date} ${timeSortKey(a.time)}`))
         .forEach((p) => {
           const isAdj = isBalanceAdjustment(p);
+          const adjScope = isKharchaAdjustment(p)
+            ? "kharcha"
+            : isRemainingAdjustment(p)
+              ? "remaining"
+              : "remaining";
           const direction = isAdj
             ? p.adjustmentType === "increase"
-              ? "Increase remaining"
-              : "Decrease remaining"
+              ? `Increase ${adjScope}`
+              : `Decrease ${adjScope}`
             : "Payment";
           const signedAmt = isAdj
             ? p.adjustmentType === "increase"
@@ -1181,7 +1224,12 @@ export default function HisaabPage() {
                     onClick={(e) => {
                       e.stopPropagation();
                       setShowAdjustBalance(true);
-                      setAdjustForm({ type: "increase", amount: "", reason: "" });
+                      setAdjustForm({
+                        target: "remaining",
+                        type: "increase",
+                        amount: "",
+                        reason: "",
+                      });
                       setAdjustMsg("");
                     }}
                   >
@@ -1207,24 +1255,49 @@ export default function HisaabPage() {
                     <p className="text-[10px] text-jade-deep/80">Extra</p>
                   )}
                 </button>
-                {weekKharchaBudget > 0 && (
-                  <button
-                    type="button"
-                    className="btn btn-secondary btn-sm w-full justify-center !bg-white/70"
-                    title="Pay against Kharcha box"
-                    onClick={(e) => {
-                      e.stopPropagation();
-                      setPayTarget("kharcha");
-                      setShowUnifiedPay(true);
-                      setPayOrderId(null);
-                      setPayForm({ amount: "", remarks: "" });
-                      setPayMsg("");
-                    }}
-                  >
-                    <IndianRupee className="h-3.5 w-3.5" />
-                    Pay
-                  </button>
-                )}
+                <div className="grid grid-cols-2 gap-1.5">
+                  {weekKharchaBudget > 0 && (
+                    <button
+                      type="button"
+                      className="btn btn-secondary btn-sm w-full justify-center !bg-white/70"
+                      title="Pay against Kharcha box"
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        setPayTarget("kharcha");
+                        setShowUnifiedPay(true);
+                        setPayOrderId(null);
+                        setPayForm({ amount: "", remarks: "" });
+                        setPayMsg("");
+                      }}
+                    >
+                      <IndianRupee className="h-3.5 w-3.5" />
+                      Pay
+                    </button>
+                  )}
+                  {liveOrder && (
+                    <button
+                      type="button"
+                      className={`btn btn-secondary btn-sm w-full justify-center !bg-white/70 ${
+                        weekKharchaBudget > 0 ? "" : "col-span-2"
+                      }`}
+                      title="Increase or decrease Kharcha box"
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        setShowAdjustBalance(true);
+                        setAdjustForm({
+                          target: "kharcha",
+                          type: "increase",
+                          amount: "",
+                          reason: "",
+                        });
+                        setAdjustMsg("");
+                      }}
+                    >
+                      <Scale className="h-3.5 w-3.5" />
+                      Adjust
+                    </button>
+                  )}
+                </div>
               </div>
               {totalRemaining <= 0 && surplusCredit > 0 && (
                 <div className="rounded-xl bg-jade-soft px-3 py-2 text-right">
@@ -1338,6 +1411,8 @@ export default function HisaabPage() {
                       .filter((p) => paymentKind(p) === "credit")
                       .reduce((s, p) => s + p.amount, 0);
                     const isAdjustGroup = g.payments.every((p) => isBalanceAdjustment(p));
+                    const isKharchaAdjGroup =
+                      isAdjustGroup && g.payments.every((p) => isKharchaAdjustment(p));
                     const adjustIncrease = g.payments
                       .filter((p) => isBalanceAdjustment(p) && p.adjustmentType === "increase")
                       .reduce((s, p) => s + p.amount, 0);
@@ -1350,12 +1425,13 @@ export default function HisaabPage() {
                         g.payments.map((p) => paymentDisplayNote(p)).filter(Boolean)
                       )
                     );
+                    const adjustNoun = isKharchaAdjGroup ? "kharcha" : "remaining";
                     const title = isAdjustGroup
                       ? adjustIncrease > 0 && adjustDecrease === 0
-                        ? `Increased remaining ${money(adjustIncrease)}`
+                        ? `Increased ${adjustNoun} ${money(adjustIncrease)}`
                         : adjustDecrease > 0 && adjustIncrease === 0
-                          ? `Decreased remaining ${money(adjustDecrease)}`
-                          : `Balance adjusted ${money(g.total)}`
+                          ? `Decreased ${adjustNoun} ${money(adjustDecrease)}`
+                          : `${isKharchaAdjGroup ? "Kharcha" : "Balance"} adjusted ${money(g.total)}`
                       : `Paid ${money(g.total)}`;
                     const signedLabel = isAdjustGroup
                       ? adjustIncrease > 0 && adjustDecrease === 0
@@ -1970,9 +2046,13 @@ export default function HisaabPage() {
             >
               <div className="flex items-start justify-between">
                 <div>
-                  <h3 className="font-display text-lg font-bold">Adjust Balance</h3>
+                  <h3 className="font-display text-lg font-bold">
+                    {adjustForm.target === "kharcha" ? "Adjust Kharcha" : "Adjust Remaining"}
+                  </h3>
                   <p className="text-xs text-[var(--text-muted)]">
-                    Manual change to Total Remaining — kept in Transactions.
+                    {adjustForm.target === "kharcha"
+                      ? "Manual change to Kharcha box — kept in Transactions."
+                      : "Manual change to Total Remaining — kept in Transactions."}
                   </p>
                 </div>
                 <button
@@ -1986,11 +2066,21 @@ export default function HisaabPage() {
                 </button>
               </div>
 
-              <div className="rounded-xl border border-[var(--border)] bg-[var(--surface-mist)] px-3 py-2.5">
+              <div
+                className={`rounded-xl border border-[var(--border)] px-3 py-2.5 ${
+                  adjustForm.target === "kharcha" ? "bg-jade-soft/50" : "bg-[var(--surface-mist)]"
+                }`}
+              >
                 <p className="text-[10px] font-bold uppercase tracking-wider text-[var(--text-muted)]">
-                  Current remaining
+                  {adjustForm.target === "kharcha" ? "Current kharcha box" : "Current remaining"}
                 </p>
-                <p className="font-display text-xl font-bold text-amber-900">{money(totalRemaining)}</p>
+                <p
+                  className={`font-display text-xl font-bold ${
+                    adjustForm.target === "kharcha" ? "text-jade-deep" : "text-amber-900"
+                  }`}
+                >
+                  {money(adjustPreviewCurrent)}
+                </p>
               </div>
 
               <div>
@@ -2047,7 +2137,11 @@ export default function HisaabPage() {
                   value={adjustForm.reason}
                   disabled={adjustSaving}
                   onChange={(e) => setAdjustForm({ ...adjustForm, reason: e.target.value })}
-                  placeholder="Why is remaining changing?"
+                  placeholder={
+                    adjustForm.target === "kharcha"
+                      ? "Why is kharcha box changing?"
+                      : "Why is remaining changing?"
+                  }
                   required
                 />
               </div>
@@ -2058,10 +2152,10 @@ export default function HisaabPage() {
                     After confirmation
                   </p>
                   <p className="font-display text-lg font-bold text-jade-deep">
-                    {money(adjustPreviewRemaining)}
+                    {money(adjustPreviewAfter)}
                   </p>
                   <p className="mt-0.5 text-xs text-[var(--text-muted)]">
-                    {money(totalRemaining)}{" "}
+                    {money(adjustPreviewCurrent)}{" "}
                     {adjustForm.type === "increase" ? "+" : "−"} {money(adjustAmountPreview)}
                   </p>
                 </div>
@@ -2253,10 +2347,17 @@ function PreviousHisaabCard({
     order.closingAtCreation != null
       ? order.closingAtCreation
       : grossClosing - creditSettled;
-  const paidCash = orderPayments.reduce((s, p) => s + p.amount, 0);
+  const paidCash = orderPayments
+    .filter((p) => !isBalanceAdjustment(p))
+    .reduce((s, p) => s + p.amount, 0);
+  const adjustNet = orderPayments.reduce((s, p) => {
+    if (!isKharchaAdjustment(p)) return s;
+    const amt = Math.max(0, p.amount || 0);
+    return s + (p.adjustmentType === "increase" ? amt : -amt);
+  }, 0);
   const priorOverpay = Math.max(0, carryIn);
   const paid = paidCash + priorOverpay;
-  const box = orderKharchaBalance(order, paidCash);
+  const box = orderKharchaBalance(order, paidCash, adjustNet);
 
   return (
     <div className="surface space-y-4 p-4">
@@ -2380,19 +2481,48 @@ function PreviousHisaabCard({
                   <span className="shrink-0 font-bold text-jade-deep">{money(priorOverpay)}</span>
                 </div>
               )}
-              {orderPayments.map((p) => (
-                <div
-                  key={p.id}
-                  className="flex items-center justify-between gap-3 border-b border-jade/10 px-3 py-2 text-sm last:border-b-0"
-                >
-                  <p className="font-medium">
-                    {formatDisplayDate(p.date)}
-                    {p.time ? ` · ${formatDisplayTime(p.time)}` : ""}
-                    {p.createdBy ? ` · ${p.createdBy}` : ""}
-                  </p>
-                  <span className="shrink-0 font-bold text-jade-deep">{money(p.amount)}</span>
-                </div>
-              ))}
+              {orderPayments.map((p) => {
+                const isAdj = isKharchaAdjustment(p);
+                const signed =
+                  isAdj && p.adjustmentType === "decrease"
+                    ? `−${money(p.amount)}`
+                    : isAdj
+                      ? `+${money(p.amount)}`
+                      : money(p.amount);
+                return (
+                  <div
+                    key={p.id}
+                    className="flex items-center justify-between gap-3 border-b border-jade/10 px-3 py-2 text-sm last:border-b-0"
+                  >
+                    <div className="min-w-0">
+                      <p className="font-medium">
+                        {isAdj
+                          ? p.adjustmentType === "increase"
+                            ? "Kharcha increase"
+                            : "Kharcha decrease"
+                          : `${formatDisplayDate(p.date)}${p.time ? ` · ${formatDisplayTime(p.time)}` : ""}${
+                              p.createdBy ? ` · ${p.createdBy}` : ""
+                            }`}
+                      </p>
+                      {isAdj && (
+                        <p className="text-xs text-[var(--text-muted)]">
+                          {formatDisplayDate(p.date)}
+                          {p.time ? ` · ${formatDisplayTime(p.time)}` : ""}
+                          {p.createdBy ? ` · ${p.createdBy}` : ""}
+                          {p.remarks ? ` · ${p.remarks}` : ""}
+                        </p>
+                      )}
+                    </div>
+                    <span
+                      className={`shrink-0 font-bold ${
+                        isAdj && p.adjustmentType === "decrease" ? "text-danger" : "text-jade-deep"
+                      }`}
+                    >
+                      {signed}
+                    </span>
+                  </div>
+                );
+              })}
               <div className="flex items-center justify-between bg-jade-soft/50 px-3 py-2 text-sm">
                 <span className="font-bold text-jade-deep">Paid total</span>
                 <span className="font-bold text-jade-deep">{money(paid)}</span>
@@ -2454,8 +2584,15 @@ function OrderDetailCard({
           (order.originalDealAmount ?? order.totalDealAmount) - (order.repairDeductionTotal || 0)
         )
       : orderNetDeal(order);
-  const paid = orderPayments.reduce((s, p) => s + p.amount, 0);
-  const box = orderKharchaBalance(order, paid);
+  const paid = orderPayments
+    .filter((p) => !isBalanceAdjustment(p))
+    .reduce((s, p) => s + p.amount, 0);
+  const adjustNet = orderPayments.reduce((s, p) => {
+    if (!isKharchaAdjustment(p)) return s;
+    const amt = Math.max(0, p.amount || 0);
+    return s + (p.adjustmentType === "increase" ? amt : -amt);
+  }, 0);
+  const box = orderKharchaBalance(order, paid, adjustNet);
   const balance = box;
   const week = orderWeekMeta(order);
   const isCompleted = !isLiveBill && order.status === "COMPLETED";

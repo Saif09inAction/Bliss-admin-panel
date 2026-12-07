@@ -10,10 +10,15 @@ import {
 } from "firebase/firestore";
 import { getDb } from "@/lib/firebase";
 import { nowTimeStr, todayStr, uuid } from "@/lib/csv";
-import { orderKharchaBalance, orderKharchaCarryOut } from "@/lib/kaariger-hisaab";
+import {
+  kharchaAdjustByOrderMap,
+  orderKharchaBalance,
+  orderKharchaCarryOut,
+} from "@/lib/kaariger-hisaab";
 import { pickLiveKaarigerBill, syncLiveKharchaCarryIn } from "@/lib/kaariger-repair";
 import type {
   BalanceAdjustmentType,
+  BalanceAdjustTarget,
   KaarigerOrder,
   KaarigerPayment,
 } from "@/lib/types";
@@ -43,15 +48,40 @@ export function isCreditPayment(p: { orderId: string; remarks?: string }) {
 }
 
 /** Manual Remaining adjustment — never treated as opening/kharcha pay. */
-export function isBalanceAdjustment(p: {
+export function isRemainingAdjustment(p: {
   orderId: string;
   adjustmentType?: string | null;
+  adjustTarget?: string | null;
 }): boolean {
   return (
     p.orderId === BALANCE_ADJUST_ORDER_ID ||
-    p.adjustmentType === "increase" ||
-    p.adjustmentType === "decrease"
+    p.adjustTarget === "remaining"
   );
+}
+
+/** Manual Kharcha-box adjustment on a week bill. */
+export function isKharchaAdjustment(p: {
+  orderId: string;
+  adjustmentType?: string | null;
+  adjustTarget?: string | null;
+}): boolean {
+  if (p.adjustTarget === "kharcha") return true;
+  if (p.adjustTarget === "remaining" || p.orderId === BALANCE_ADJUST_ORDER_ID) return false;
+  return (
+    (p.adjustmentType === "increase" || p.adjustmentType === "decrease") &&
+    Boolean(p.orderId) &&
+    p.orderId !== OPENING_ORDER_ID &&
+    p.orderId !== OLD_KHARCHA_ORDER_ID
+  );
+}
+
+/** Any manual Remaining or Kharcha adjustment. */
+export function isBalanceAdjustment(p: {
+  orderId: string;
+  adjustmentType?: string | null;
+  adjustTarget?: string | null;
+}): boolean {
+  return isRemainingAdjustment(p) || isKharchaAdjustment(p);
 }
 
 /** True when kharcha was applied to opening / old remaining (not credit ledger). */
@@ -96,6 +126,7 @@ export function paymentKind(p: {
   orderId: string;
   remarks?: string;
   adjustmentType?: string | null;
+  adjustTarget?: string | null;
 }): PaymentKind {
   if (isBalanceAdjustment(p)) return "adjustment";
   if (isCreditPayment(p)) return "credit";
@@ -106,14 +137,20 @@ export function paymentKind(p: {
 
 /** Human label for a kharcha row in Transactions. */
 export function paymentLabel(
-  p: { orderId: string; remarks?: string; adjustmentType?: string | null },
+  p: {
+    orderId: string;
+    remarks?: string;
+    adjustmentType?: string | null;
+    adjustTarget?: string | null;
+  },
   orderNameById: Map<string, string>
 ): string {
   const kind = paymentKind(p);
   if (kind === "adjustment") {
-    return p.adjustmentType === "increase"
-      ? "Balance increase"
-      : "Balance decrease";
+    if (isKharchaAdjustment(p)) {
+      return p.adjustmentType === "increase" ? "Kharcha increase" : "Kharcha decrease";
+    }
+    return p.adjustmentType === "increase" ? "Balance increase" : "Balance decrease";
   }
   if (kind === "opening") return "Opening balance (purana baaki)";
   if (kind === "old_kharcha") return "Old kharcha (carry)";
@@ -121,15 +158,17 @@ export function paymentLabel(
   return orderNameById.get(p.orderId) || "Week kharcha";
 }
 
-/** Signed effect on Total Remaining for a payment row (adjustments only; pays are −). */
+/** Signed effect on Total Remaining for a payment row (remaining adjusts / opening pays). */
 export function paymentRemainingDelta(p: {
   amount?: number;
   orderId: string;
   remarks?: string;
   adjustmentType?: string | null;
+  adjustTarget?: string | null;
 }): number {
   const amt = Math.max(0, p.amount || 0);
-  if (isBalanceAdjustment(p)) {
+  if (isKharchaAdjustment(p)) return 0;
+  if (isRemainingAdjustment(p)) {
     return p.adjustmentType === "increase" ? amt : -amt;
   }
   if (paymentKind(p) === "bill") return 0;
@@ -346,8 +385,13 @@ export async function payKaarigerKharcha(opts: {
           o.status !== "REJECTED"
       )
       .sort((a, b) => (b.createdAt || 0) - (a.createdAt || 0))[0];
+    const adjustMap = kharchaAdjustByOrderMap(payments);
     const carryIn = previous
-      ? orderKharchaCarryOut(previous, paidByOrder.get(previous.id) || 0)
+      ? orderKharchaCarryOut(
+          previous,
+          paidByOrder.get(previous.id) || 0,
+          adjustMap.get(previous.id) || 0
+        )
       : weekOrder.kharchaCarryIn || 0;
     if (Math.round((weekOrder.kharchaCarryIn || 0) * 100) !== Math.round(carryIn * 100)) {
       await updateDoc(doc(db, "kaariger_orders", weekOrder.id), { kharchaCarryIn: carryIn });
@@ -377,7 +421,11 @@ export async function payKaarigerKharcha(opts: {
       },
     ]);
 
-    const kharchaBoxAfter = orderKharchaBalance(weekForBox, alreadyPaid + amount);
+    const kharchaBoxAfter = orderKharchaBalance(
+      weekForBox,
+      alreadyPaid + amount,
+      adjustMap.get(weekOrder.id) || 0
+    );
     const boxLabel = Math.round(kharchaBoxAfter).toLocaleString("en-IN");
     const message = `Paid ₹${Math.round(amount).toLocaleString("en-IN")} · Kharcha box now ₹${boxLabel}${
       kharchaBoxAfter < 0 ? " (extra)" : ""
@@ -547,6 +595,7 @@ export async function adjustKaarigerRemaining(opts: {
       kaarigerId,
       amount,
       adjustmentType: opts.type,
+      adjustTarget: "remaining" satisfies BalanceAdjustTarget,
       date,
       time,
       createdAt,
@@ -570,6 +619,155 @@ export async function adjustKaarigerRemaining(opts: {
     paymentId,
     previousRemaining: result.previousRemaining,
     remainingAfter: result.remainingAfter,
+    type: opts.type,
+    amount,
+  };
+}
+
+/**
+ * Manual Kharcha-box adjustment on the live week bill.
+ * Ledger row only — box recalculates from budget − carry − paid + adjusts.
+ * Does not change Total Remaining, bills, or cash pays.
+ */
+export async function adjustKaarigerKharcha(opts: {
+  kaarigerId: string;
+  liveOrderId: string;
+  type: BalanceAdjustmentType;
+  amount: number;
+  reason: string;
+  createdBy: string;
+  orders?: KaarigerOrder[];
+  payments?: KaarigerPayment[];
+}): Promise<{
+  message: string;
+  paymentId: string;
+  previousBox: number;
+  boxAfter: number;
+  type: BalanceAdjustmentType;
+  amount: number;
+}> {
+  const amount = Math.round((Number(opts.amount) || 0) * 100) / 100;
+  if (!Number.isFinite(amount) || amount <= 0) {
+    throw new Error("Enter an amount greater than 0.");
+  }
+  const reason = opts.reason.trim();
+  if (!reason) throw new Error("Reason is required for balance adjustments.");
+  if (opts.type !== "increase" && opts.type !== "decrease") {
+    throw new Error("Choose increase or decrease.");
+  }
+  const kaarigerId = opts.kaarigerId.trim();
+  const liveOrderId = opts.liveOrderId.trim();
+  if (!kaarigerId) throw new Error("Kaariger not selected.");
+  if (!liveOrderId) throw new Error("No live week bill to adjust.");
+
+  const db = getDb();
+  const orderRef = doc(db, "kaariger_orders", liveOrderId);
+  const paymentId = uuid();
+  const paymentRef = doc(db, "kaariger_payments", paymentId);
+  const createdAt = Date.now();
+  const date = todayStr();
+  const time = nowTimeStr();
+
+  const result = await runTransaction(db, async (tx) => {
+    const orderSnap = await tx.get(orderRef);
+    if (!orderSnap.exists()) throw new Error("Live week bill not found.");
+    const orderData = orderSnap.data();
+    if ((orderData.kaarigerId as string) !== kaarigerId) {
+      throw new Error("Bill does not belong to this kaariger.");
+    }
+
+    const liveOrder = {
+      id: liveOrderId,
+      kaarigerId,
+      kaarigerName: (orderData.kaarigerName as string) || "",
+      productName: (orderData.productName as string) || "",
+      targetQuantity: (orderData.targetQuantity as number) || 0,
+      color: "",
+      rawMaterials: [],
+      totalDealAmount: (orderData.totalDealAmount as number) || 0,
+      pricingType: "PER_PIECE" as const,
+      status: (orderData.status as string) || "ASSIGNED",
+      approvedQuantity: 0,
+      createdBy: (orderData.createdBy as string) || "",
+      createdAt: (orderData.createdAt as number) || 0,
+      kharchaGiven: orderData.kharchaGiven as number | undefined,
+      kharchaCarryIn: orderData.kharchaCarryIn as number | undefined,
+      kharchaCarriedForward: orderData.kharchaCarriedForward as number | undefined,
+    } satisfies KaarigerOrder;
+
+    const existingPayments = opts.payments || [];
+    const paidMap = new Map<string, number>();
+    existingPayments.forEach((p) => {
+      if (
+        isBalanceAdjustment(p) ||
+        isCreditPayment(p) ||
+        isOpeningPayment(p) ||
+        isOldKharchaPayment(p)
+      ) {
+        return;
+      }
+      paidMap.set(p.orderId, (paidMap.get(p.orderId) || 0) + Math.max(0, p.amount || 0));
+    });
+    const adjustMap = kharchaAdjustByOrderMap(existingPayments);
+    const previousBox = orderKharchaBalance(
+      liveOrder,
+      paidMap.get(liveOrderId) || 0,
+      adjustMap.get(liveOrderId) || 0
+    );
+    const boxAfter =
+      opts.type === "increase" ? previousBox + amount : previousBox - amount;
+
+    tx.set(paymentRef, {
+      id: paymentId,
+      orderId: liveOrderId,
+      kaarigerId,
+      amount,
+      adjustmentType: opts.type,
+      adjustTarget: "kharcha" satisfies BalanceAdjustTarget,
+      date,
+      time,
+      createdAt,
+      createdBy: opts.createdBy,
+      remarks: reason,
+      payBatchId: paymentId,
+    });
+
+    return { previousBox, boxAfter, liveOrder };
+  });
+
+  if (opts.orders) {
+    await syncLiveKharchaCarryIn(opts.orders, [
+      ...((opts.payments || []) as KaarigerPayment[]),
+      {
+        id: paymentId,
+        orderId: liveOrderId,
+        kaarigerId,
+        amount,
+        date,
+        time,
+        createdAt,
+        createdBy: opts.createdBy,
+        remarks: reason,
+        adjustmentType: opts.type,
+        adjustTarget: "kharcha",
+        payBatchId: paymentId,
+      },
+    ]);
+  }
+
+  const signed =
+    opts.type === "increase"
+      ? `+₹${Math.round(amount).toLocaleString("en-IN")}`
+      : `−₹${Math.round(amount).toLocaleString("en-IN")}`;
+  const message = `Kharcha box adjusted ${signed} · now ₹${Math.round(result.boxAfter).toLocaleString("en-IN")}${
+    result.boxAfter < 0 ? " (extra)" : ""
+  }.`;
+
+  return {
+    message,
+    paymentId,
+    previousBox: result.previousBox,
+    boxAfter: result.boxAfter,
     type: opts.type,
     amount,
   };

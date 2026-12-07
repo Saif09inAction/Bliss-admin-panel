@@ -246,6 +246,9 @@ export interface OrderApprovalRecord {
 
 export type BalanceAdjustmentType = "increase" | "decrease";
 
+/** Which ledger an adjustment moves — Remaining vs Kharcha box. */
+export type BalanceAdjustTarget = "remaining" | "kharcha";
+
 export interface KaarigerPayment {
   id: string;
   orderId: string;
@@ -263,10 +266,12 @@ export interface KaarigerPayment {
    */
   payBatchId?: string;
   /**
-   * Manual Remaining adjustment (`orderId` = `__balance_adjust__`).
+   * Manual Remaining / Kharcha adjustment.
    * Amount is always positive; direction is in this field.
    */
   adjustmentType?: BalanceAdjustmentType;
+  /** Defaults to remaining when orderId is `__balance_adjust__`. */
+  adjustTarget?: BalanceAdjustTarget;
 }
 
 export type RepairItemType = "RUNNER" | "FITTING" | "ASTAR" | "MATERIAL";

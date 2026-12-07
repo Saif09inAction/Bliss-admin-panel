@@ -3,6 +3,7 @@ import { getDb } from "@/lib/firebase";
 import { isStandaloneRepair, STANDALONE_REPAIR_ORDER_ID } from "@/lib/types";
 import type { KaarigerOrder, KaarigerPayment, OrderRepair } from "@/lib/types";
 import {
+  kharchaAdjustByOrderMap,
   orderKharchaCarryOut,
   orderMaal,
   orderMaterialDeductions,
@@ -138,8 +139,15 @@ export async function syncLiveKharchaCarryIn(
   if (!live) return null;
   const previous = previousKaarigerBills(orders)[0];
   const paidMap = paidByOrderMap(payments);
+  const adjustMap = kharchaAdjustByOrderMap(payments);
   const next = previous
-    ? Math.round(orderKharchaCarryOut(previous, paidMap.get(previous.id) || 0) * 100) / 100
+    ? Math.round(
+        orderKharchaCarryOut(
+          previous,
+          paidMap.get(previous.id) || 0,
+          adjustMap.get(previous.id) || 0
+        ) * 100
+      ) / 100
     : Math.round((live.kharchaCarryIn || 0) * 100) / 100;
   const stored = Math.round((live.kharchaCarryIn || 0) * 100) / 100;
   if (stored !== next) {

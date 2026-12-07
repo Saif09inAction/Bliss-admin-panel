@@ -45,16 +45,29 @@ export function orderKharchaDue(order: KaarigerOrder): number {
 }
 
 /**
- * Signed Kharcha box: budget − carryIn − paid.
- * Negative = extra paid this week (overpay).
+ * Signed Kharcha box: budget − carryIn − paid + adjustNet.
+ * adjustNet: manual box increases (+) / decreases (−). Negative box = overpay.
  */
-export function orderKharchaBalance(order: KaarigerOrder, paidOnOrder: number): number {
-  return orderKharchaDue(order) - orderKharchaCarryIn(order) - Math.max(0, paidOnOrder);
+export function orderKharchaBalance(
+  order: KaarigerOrder,
+  paidOnOrder: number,
+  adjustNet = 0
+): number {
+  return (
+    orderKharchaDue(order) -
+    orderKharchaCarryIn(order) -
+    Math.max(0, paidOnOrder) +
+    adjustNet
+  );
 }
 
 /** Left to pay (never negative). Prefer orderKharchaBalance for display that allows overpay. */
-export function orderKharchaUnpaid(order: KaarigerOrder, paidOnOrder: number): number {
-  return Math.max(0, orderKharchaBalance(order, paidOnOrder));
+export function orderKharchaUnpaid(
+  order: KaarigerOrder,
+  paidOnOrder: number,
+  adjustNet = 0
+): number {
+  return Math.max(0, orderKharchaBalance(order, paidOnOrder, adjustNet));
 }
 
 /**
@@ -63,8 +76,12 @@ export function orderKharchaUnpaid(order: KaarigerOrder, paidOnOrder: number): n
  * Overpay / Extra → positive carryIn (shrinks next box).
  * Example: 10k left, pay 15k → Extra −5k; next 10k bill becomes 5k left.
  */
-export function orderKharchaCarryOut(order: KaarigerOrder, paidOnOrder: number): number {
-  return Math.round(-orderKharchaBalance(order, paidOnOrder) * 100) / 100;
+export function orderKharchaCarryOut(
+  order: KaarigerOrder,
+  paidOnOrder: number,
+  adjustNet = 0
+): number {
+  return Math.round(-orderKharchaBalance(order, paidOnOrder, adjustNet) * 100) / 100;
 }
 
 /**
@@ -75,10 +92,37 @@ export function orderKharchaCarryOut(order: KaarigerOrder, paidOnOrder: number):
 export function liveKharchaCarryIn(
   live: KaarigerOrder,
   previous: KaarigerOrder | null | undefined,
-  paidOnPrevious: number
+  paidOnPrevious: number,
+  adjustNetOnPrevious = 0
 ): number {
   if (!previous) return live.kharchaCarryIn || 0;
-  return orderKharchaCarryOut(previous, paidOnPrevious);
+  return orderKharchaCarryOut(previous, paidOnPrevious, adjustNetOnPrevious);
+}
+
+/** Signed manual kharcha-box adjustments per bill (increase LEFT +, decrease −). */
+export function kharchaAdjustByOrderMap(
+  payments: {
+    orderId: string;
+    amount?: number;
+    adjustmentType?: string | null;
+    adjustTarget?: string | null;
+  }[]
+): Map<string, number> {
+  const map = new Map<string, number>();
+  for (const p of payments) {
+    const isKharchaAdj =
+      p.adjustTarget === "kharcha" ||
+      (Boolean(p.adjustmentType) &&
+        p.orderId !== "__balance_adjust__" &&
+        p.orderId !== "__opening__" &&
+        p.orderId !== "__old_kharcha__" &&
+        p.adjustTarget !== "remaining");
+    if (!isKharchaAdj || !p.orderId) continue;
+    const amt = Math.max(0, p.amount || 0);
+    const delta = p.adjustmentType === "increase" ? amt : -amt;
+    map.set(p.orderId, (map.get(p.orderId) || 0) + delta);
+  }
+  return map;
 }
 
 function isUsableKharchaBill(status?: string): boolean {
@@ -92,9 +136,16 @@ function isUsableKharchaBill(status?: string): boolean {
  */
 export function resolveKharchaCarryInMap(
   orders: KaarigerOrder[],
-  payments: { orderId: string; amount?: number; remarks?: string }[]
+  payments: {
+    orderId: string;
+    amount?: number;
+    remarks?: string;
+    adjustmentType?: string | null;
+    adjustTarget?: string | null;
+  }[]
 ): Map<string, number> {
   const paidMap = paidByOrderMap(payments);
+  const adjustMap = kharchaAdjustByOrderMap(payments);
   const chron = [...orders]
     .filter((o) => isUsableKharchaBill(o.status))
     .sort((a, b) => (a.createdAt || 0) - (b.createdAt || 0));
@@ -107,18 +158,34 @@ export function resolveKharchaCarryInMap(
     }
     const prev = chron[i - 1];
     const prevWithCarry = { ...prev, kharchaCarryIn: carry.get(prev.id) || 0 };
-    carry.set(order.id, orderKharchaCarryOut(prevWithCarry, paidMap.get(prev.id) || 0));
+    carry.set(
+      order.id,
+      orderKharchaCarryOut(
+        prevWithCarry,
+        paidMap.get(prev.id) || 0,
+        adjustMap.get(prev.id) || 0
+      )
+    );
   }
   return carry;
 }
 
 /** Bill payments that count against a week’s kharcha box (not opening/credit/old). */
-export function isWeekKharchaPayment(p: { orderId: string; remarks?: string }): boolean {
+export function isWeekKharchaPayment(p: {
+  orderId: string;
+  remarks?: string;
+  adjustmentType?: string | null;
+  adjustTarget?: string | null;
+}): boolean {
   const remarks = (p.remarks || "").toLowerCase();
   if (
     p.orderId === "__opening__" ||
     p.orderId === "__old_kharcha__" ||
     p.orderId === "__balance_adjust__" ||
+    p.adjustTarget === "kharcha" ||
+    p.adjustTarget === "remaining" ||
+    p.adjustmentType === "increase" ||
+    p.adjustmentType === "decrease" ||
     remarks.includes("carried as credit") ||
     remarks.includes("credit carried") ||
     remarks.includes("opening balance") ||
@@ -543,8 +610,12 @@ export function buildHisaabLedger(opts: {
     for (const p of g.payments) {
       const amount = Math.max(0, p.amount || 0);
       paidTotal += amount;
-      if (p.orderId === "__balance_adjust__" || p.adjustmentType) {
+      if (p.orderId === "__balance_adjust__" || p.adjustTarget === "remaining") {
         remAdjust += p.adjustmentType === "increase" ? amount : -amount;
+        continue;
+      }
+      if (p.adjustTarget === "kharcha" || (p.adjustmentType && p.orderId && p.orderId !== "__opening__" && p.orderId !== "__old_kharcha__")) {
+        // Manual kharcha-box adjust — does not move Total Remaining.
         continue;
       }
       if (payIsCredit(p)) {
