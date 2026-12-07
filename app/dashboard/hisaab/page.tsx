@@ -67,7 +67,7 @@ import {
   syncOrderRepairAndRemaining,
 } from "@/lib/kaariger-repair";
 import { settleUnsettledCreditForAllKaarigers, settleUnsettledCreditIntoLiveBill } from "@/lib/settle-credit";
-import { isPendingBillRepair, isRemainingStandaloneRepair } from "@/lib/types";
+import { isPendingBillRepair, isRemainingStandaloneRepair, productLineLabel } from "@/lib/types";
 import type {
   BalanceAdjustmentType,
   BalanceAdjustTarget,
@@ -2381,7 +2381,7 @@ function PreviousHisaabCard({
                 {order.products.map((p, i) => (
                   <Row
                     key={i}
-                    label={`+ MAAL: ${p.productName} (${p.quantity}×₹${p.pricePerPiece})`}
+                    label={`+ MAAL: ${productLineLabel(p)} (${p.quantity}×₹${p.pricePerPiece})`}
                     value={`+${money(p.lineTotal)}`}
                     accent="green"
                   />
@@ -2682,7 +2682,7 @@ function OrderDetailCard({
               <tbody>
                 {order.products.map((p, i) => (
                   <tr key={i} className={i % 2 === 1 ? "bg-[var(--surface-mist)]" : undefined}>
-                    <td className="px-3 py-2 font-medium">{p.productName}</td>
+                    <td className="px-3 py-2 font-medium">{productLineLabel(p)}</td>
                     <td className="px-3 py-2 text-[var(--text-muted)]">
                       {p.quantity} × ₹{p.pricePerPiece}
                     </td>
@@ -2997,7 +2997,7 @@ function GrandTotalBox({
           order.products.map((p, i) => (
             <Row
               key={`grand-prod-${i}`}
-              label={`+ MAAL: ${p.productName} (${p.quantity} × ₹${p.pricePerPiece})`}
+              label={`+ MAAL: ${productLineLabel(p)} (${p.quantity} × ₹${p.pricePerPiece})`}
               value={`+${money(p.lineTotal)}`}
               accent="green"
             />

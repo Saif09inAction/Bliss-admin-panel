@@ -29,8 +29,8 @@ import type {
   RepairLineItem,
   OrderRepair,
 } from "@/lib/types";
-import { isPendingBillRepair, isStandaloneRepair } from "@/lib/types";
-import { formatRupee, uuid } from "@/lib/csv";
+import { isPendingBillRepair, isStandaloneRepair, productLineLabel } from "@/lib/types";
+import { formatRupee, todayStr, uuid } from "@/lib/csv";
 import {
   orderAddBalance,
   orderKharchaCarryOut,
@@ -58,6 +58,7 @@ const DEDUCTION_ITEMS: { type: Exclude<RepairItemType, "MATERIAL">; label: strin
 type ProductLineForm = {
   productId: string;
   productName: string;
+  manufacturedDate: string;
   quantity: string;
   pricePerPiece: string;
 };
@@ -72,7 +73,13 @@ type MaterialLineForm = {
 };
 
 function emptyProductLine(): ProductLineForm {
-  return { productId: "", productName: "", quantity: "", pricePerPiece: "" };
+  return {
+    productId: "",
+    productName: "",
+    manufacturedDate: todayStr(),
+    quantity: "",
+    pricePerPiece: "",
+  };
 }
 
 function emptyDeductions(): DeductionDraft {
@@ -133,7 +140,11 @@ function draftHasContent(draft: BillDraft): boolean {
   if (draft.kaarigerId.trim()) return true;
   if (draft.kharcha.trim()) return true;
   if (draft.notes.trim()) return true;
-  if (draft.productLines.some((l) => l.productName || l.quantity || l.pricePerPiece || l.productId)) {
+  if (
+    draft.productLines.some(
+      (l) => l.productName || l.quantity || l.pricePerPiece || l.productId || l.manufacturedDate
+    )
+  ) {
     return true;
   }
   if (
@@ -274,7 +285,15 @@ export default function OrdersPage() {
     if (draft) {
       if (draft.kaarigerId) setKaarigerId(draft.kaarigerId);
       if (Array.isArray(draft.productLines) && draft.productLines.length > 0) {
-        setProductLines(draft.productLines);
+        setProductLines(
+          draft.productLines.map((l) => ({
+            productId: l.productId || "",
+            productName: l.productName || "",
+            manufacturedDate: l.manufacturedDate || todayStr(),
+            quantity: l.quantity || "",
+            pricePerPiece: l.pricePerPiece || "",
+          }))
+        );
       }
       if (draft.deductions) setDeductions({ ...emptyDeductions(), ...draft.deductions });
       if (Array.isArray(draft.materialLines) && draft.materialLines.length > 0) {
@@ -761,13 +780,14 @@ export default function OrdersPage() {
       const id = uuid();
       const targetQuantity = validLines.reduce((s, l) => s + l.quantity, 0);
       const productName =
-        validLines.map((l) => l.productName).join(", ") ||
+        validLines.map((l) => productLineLabel(l)).join(", ") ||
         (calc.deductionsTotal > 0 ? "Deductions / week bill" : "Week bill");
       const products: OrderProductLine[] = validLines.map((l) => ({
         productName: l.productName,
         quantity: l.quantity,
         pricePerPiece: l.pricePerPiece,
         lineTotal: l.lineTotal,
+        manufacturedDate: (l.manufacturedDate || "").trim() || undefined,
       }));
 
       // Close prior active weeks; signed carry folds into next kharcha box only (not Remaining).
@@ -1068,7 +1088,7 @@ export default function OrdersPage() {
               const lineTotal = (Number(line.quantity) || 0) * (Number(line.pricePerPiece) || 0);
               return (
                 <div key={i} className="rounded-xl border border-[var(--border)] p-2.5">
-                  <div className="space-y-2 sm:grid sm:grid-cols-[minmax(0,1fr)_8.5rem_8.5rem_2.75rem] sm:items-start sm:gap-2 sm:space-y-0">
+                  <div className="space-y-2 sm:grid sm:grid-cols-[minmax(0,1.4fr)_9.5rem_7rem_7rem_2.75rem] sm:items-start sm:gap-2 sm:space-y-0">
                     <SearchSelect
                       value={line.productId}
                       onSelect={(id) => {
@@ -1086,13 +1106,24 @@ export default function OrdersPage() {
                           productId: id,
                           productName: product?.name || "",
                           pricePerPiece: catalogPrice,
+                          manufacturedDate: line.manufacturedDate || todayStr(),
                         });
                       }}
                       options={productOptions}
                       placeholder="Search catalog product (optional)…"
                       emptyText="No products in catalog"
                     />
-                    <div className="grid grid-cols-[1fr_1fr_2.75rem] gap-2 sm:contents">
+                    <div className="grid grid-cols-[1fr_1fr_1fr_2.75rem] gap-2 sm:contents">
+                      <input
+                        className="input"
+                        type="date"
+                        value={line.manufacturedDate}
+                        onChange={(e) =>
+                          updateProductLine(i, { manufacturedDate: e.target.value })
+                        }
+                        title="Manufacture date"
+                        aria-label="Manufacture date"
+                      />
                       <input
                         className="input-qty"
                         type="text"
@@ -1122,7 +1153,7 @@ export default function OrdersPage() {
                   </div>
                   {lineTotal > 0 && (
                     <p className="mt-1.5 text-right text-xs text-[var(--text-muted)]">
-                      {line.quantity} × ₹{line.pricePerPiece} ={" "}
+                      {productLineLabel(line)} · {line.quantity} × ₹{line.pricePerPiece} ={" "}
                       <span className="font-semibold text-[var(--text)]">{money(lineTotal)}</span>
                     </p>
                   )}

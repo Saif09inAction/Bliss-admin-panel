@@ -1,4 +1,5 @@
 import type { KaarigerOrder, KaarigerPayment, OrderRepair } from "@/lib/types";
+import { productLineLabel } from "@/lib/types";
 import { downloadCsvRows, formatDisplayTime } from "@/lib/csv";
 
 function formatDate(ts: number) {
@@ -44,7 +45,12 @@ export function exportBillExcel(order: KaarigerOrder, extras: BillExportExtras =
     rows.push(["PRODUCTS"]);
     rows.push(["Product", "Qty", "₹/pc", "Total"]);
     order.products.forEach((p) => {
-      rows.push([p.productName, String(p.quantity), String(p.pricePerPiece), amt(p.lineTotal)]);
+      rows.push([
+        productLineLabel(p),
+        String(p.quantity),
+        String(p.pricePerPiece),
+        amt(p.lineTotal),
+      ]);
     });
     rows.push(["Products Total", "", "", amt(order.productsTotal ?? 0)]);
     rows.push([]);

@@ -137,6 +137,30 @@ export interface OrderProductLine {
   quantity: number;
   pricePerPiece: number;
   lineTotal: number;
+  /**
+   * Manufacture / batch date (YYYY-MM-DD). Same catalog product on different
+   * days stays distinct on the bill, e.g. "2in1 (12-10-2026)".
+   */
+  manufacturedDate?: string;
+}
+
+/** DD-MM-YYYY from stored YYYY-MM-DD (empty if missing/invalid). */
+export function formatProductLineDate(iso?: string | null): string {
+  const m = String(iso || "")
+    .trim()
+    .match(/^(\d{4})-(\d{2})-(\d{2})/);
+  if (!m) return "";
+  return `${m[3]}-${m[2]}-${m[1]}`;
+}
+
+/** Bill label: "2in1 (12-10-2026)" when a manufacture date is set. */
+export function productLineLabel(p: {
+  productName?: string | null;
+  manufacturedDate?: string | null;
+}): string {
+  const name = (p.productName || "").trim() || "Product";
+  const d = formatProductLineDate(p.manufacturedDate);
+  return d ? `${name} (${d})` : name;
 }
 
 /** One raw-material entry deducted from a kaariger bill. */

@@ -3,6 +3,7 @@ import { collection, getDocs, query, where } from "firebase/firestore";
 import { getDb } from "@/lib/firebase";
 import { formatDisplayTime, formatRupee, timeSortKey } from "@/lib/csv";
 import type { KaarigerOrder, KaarigerPayment, OrderRepair } from "@/lib/types";
+import { productLineLabel } from "@/lib/types";
 import type { BillExportExtras } from "@/lib/bill-export";
 
 function money(n: number) {
@@ -126,7 +127,7 @@ function buildBillHtml(
     body += sectionTitle("Products");
     order.products.forEach((p) => {
       body += row(
-        `${esc(p.productName)} · ${p.quantity} × ₹${p.pricePerPiece}`,
+        `${esc(productLineLabel(p))} · ${p.quantity} × ₹${p.pricePerPiece}`,
         money(p.lineTotal)
       );
     });

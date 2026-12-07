@@ -27,6 +27,7 @@ import type {
   RepairLineItem,
   ReturnRecord,
 } from "@/lib/types";
+import { productLineLabel } from "@/lib/types";
 import {
   dateInRange,
   dateMatchesSearch,
@@ -209,12 +210,17 @@ const CHARGE_ITEMS: { type: Exclude<RepairItemType, "MATERIAL">; label: string }
   { type: "ASTAR", label: "Astar" },
 ];
 
-type ProductLineForm = { productName: string; quantity: string; pricePerPiece: string };
+type ProductLineForm = {
+  productName: string;
+  manufacturedDate: string;
+  quantity: string;
+  pricePerPiece: string;
+};
 type ChargeDraft = Record<Exclude<RepairItemType, "MATERIAL">, { qty: string; price: string }>;
 type MaterialLineForm = { materialId: string; name: string; qty: string; price: string };
 
 function emptyProductLine(): ProductLineForm {
-  return { productName: "", quantity: "", pricePerPiece: "" };
+  return { productName: "", manufacturedDate: todayStr(), quantity: "", pricePerPiece: "" };
 }
 function emptyCharges(): ChargeDraft {
   return {
@@ -433,6 +439,7 @@ export default function RecordsPage() {
               const data = d.data();
               const products = ((data.products as OrderProductLine[]) || []).map((p) => ({
                 productName: p.productName,
+                manufacturedDate: p.manufacturedDate,
                 quantity: Number(p.quantity) || 0,
                 pricePerPiece: Number(p.pricePerPiece) || 0,
                 lineTotal: Number(p.lineTotal) || 0,
@@ -860,6 +867,7 @@ export default function RecordsPage() {
       setBillProducts(
         o.products.map((p) => ({
           productName: p.productName,
+          manufacturedDate: p.manufacturedDate || "",
           quantity: String(p.quantity || ""),
           pricePerPiece: String(p.pricePerPiece || ""),
         }))
@@ -868,6 +876,7 @@ export default function RecordsPage() {
       setBillProducts([
         {
           productName: o.productName || "",
+          manufacturedDate: "",
           quantity: String(o.targetQuantity || ""),
           pricePerPiece: o.pricePerPiece != null ? String(o.pricePerPiece) : "",
         },
@@ -905,11 +914,13 @@ export default function RecordsPage() {
       .map((l) => {
         const quantity = Number(l.quantity) || 0;
         const pricePerPiece = Number(l.pricePerPiece) || 0;
+        const manufacturedDate = l.manufacturedDate.trim();
         return {
           productName: l.productName.trim(),
           quantity,
           pricePerPiece,
           lineTotal: quantity * pricePerPiece,
+          manufacturedDate: manufacturedDate || undefined,
         };
       })
       .filter((p) => p.productName && p.quantity > 0 && p.pricePerPiece > 0);
@@ -948,7 +959,7 @@ export default function RecordsPage() {
     }
 
     const productName =
-      products.map((p) => p.productName).join(", ") ||
+      products.map((p) => productLineLabel(p)).join(", ") ||
       editOrder.productName ||
       (kharchaGiven > 0 ? "Week bill" : "Deductions / week bill");
 
@@ -1758,7 +1769,7 @@ export default function RecordsPage() {
                       <tbody>
                         {viewOrder.products.map((p, i) => (
                           <tr key={i}>
-                            <td className="font-medium">{p.productName}</td>
+                            <td className="font-medium">{productLineLabel(p)}</td>
                             <td>{p.quantity}</td>
                             <td>₹{p.pricePerPiece}</td>
                             <td className="text-right font-semibold">{money(p.lineTotal)}</td>
@@ -2308,7 +2319,7 @@ export default function RecordsPage() {
                   {billProducts.map((line, i) => (
                     <div
                       key={i}
-                      className="grid grid-cols-1 gap-2 rounded-xl border border-[var(--border)] p-2.5 sm:grid-cols-[minmax(0,1fr)_8.5rem_8.5rem_auto] sm:items-end"
+                      className="grid grid-cols-1 gap-2 rounded-xl border border-[var(--border)] p-2.5 sm:grid-cols-[minmax(0,1fr)_9.5rem_7rem_7rem_auto] sm:items-end"
                     >
                       <div>
                         <label className="label !text-[10px]">Product</label>
@@ -2321,6 +2332,21 @@ export default function RecordsPage() {
                             )
                           }
                           placeholder="Product name"
+                        />
+                      </div>
+                      <div>
+                        <label className="label !text-[10px]">Date</label>
+                        <input
+                          className="input !w-full !py-2"
+                          type="date"
+                          value={line.manufacturedDate}
+                          onChange={(e) =>
+                            setBillProducts((prev) =>
+                              prev.map((p, idx) =>
+                                idx === i ? { ...p, manufacturedDate: e.target.value } : p
+                              )
+                            )
+                          }
                         />
                       </div>
                       <div>
