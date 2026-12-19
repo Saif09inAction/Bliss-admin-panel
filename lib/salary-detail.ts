@@ -268,7 +268,8 @@ function countAttendanceInPeriod(opts: {
     const rec = byDate.get(key);
     const credit = rec?.dayCredit;
     const isHalf =
-      credit === "HALF" || rec?.status === "HALF_DAY" || rec?.status === "HALF DAY";
+      credit !== "ABSENT" &&
+      (credit === "HALF" || rec?.status === "HALF_DAY" || rec?.status === "HALF DAY");
     const hasPunch = Boolean(rec?.signInTime);
     const creditedFull = credit === "FULL";
 
@@ -289,7 +290,9 @@ function countAttendanceInPeriod(opts: {
           )
         : 0;
 
-    if (isHalf) {
+    if (credit === "ABSENT") {
+      absentDays++;
+    } else if (isHalf) {
       halfDays++;
       totalWorkingHours += shiftHours;
     } else if (hasPunch || creditedFull) {

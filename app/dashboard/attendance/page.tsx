@@ -250,7 +250,9 @@ export default function AttendancePage() {
               ? "Full day"
               : rec?.dayCredit === "HALF"
                 ? "Half day"
-                : "",
+                : rec?.dayCredit === "ABSENT"
+                  ? "Absent"
+                  : "",
             rec?.dayCreditBy || "",
           ]);
         }
@@ -466,7 +468,9 @@ export default function AttendancePage() {
                             ? " · Full day (forgiven)"
                             : r.dayCredit === "HALF"
                               ? " · Half day"
-                              : ""}
+                              : r.dayCredit === "ABSENT"
+                                ? " · Marked absent"
+                                : ""}
                           {!r.dayCredit && lateMins > 0 ? ` · ${formatLateDuration(lateMins)}` : ""}
                           {!r.dayCredit && earlyMins > 0
                             ? ` · Left ${formatEarlyLeaveDuration(earlyMins)}`
@@ -475,10 +479,18 @@ export default function AttendancePage() {
                       ) : r?.dayCredit ? (
                         <p
                           className={`mt-0.5 text-xs ${
-                            r.dayCredit === "HALF" ? "text-amber-700" : "text-jade-deep"
+                            r.dayCredit === "ABSENT"
+                              ? "text-danger"
+                              : r.dayCredit === "HALF"
+                                ? "text-amber-700"
+                                : "text-jade-deep"
                           }`}
                         >
-                          {r.dayCredit === "HALF" ? "Half day (admin)" : "Full day present (admin)"}
+                          {r.dayCredit === "ABSENT"
+                            ? "Marked absent (admin)"
+                            : r.dayCredit === "HALF"
+                              ? "Half day (admin)"
+                              : "Full day present (admin)"}
                         </p>
                       ) : (
                         <p className="mt-0.5 text-xs text-[var(--text-muted)]">{e.phone}</p>

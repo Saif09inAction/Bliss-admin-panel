@@ -41,7 +41,9 @@ export type DayStatus =
 export function parseAttendance(id: string, data: Record<string, unknown>): Attendance {
   const creditRaw = data.dayCredit as string | undefined;
   const dayCredit =
-    creditRaw === "FULL" || creditRaw === "HALF" ? creditRaw : null;
+    creditRaw === "FULL" || creditRaw === "HALF" || creditRaw === "ABSENT"
+      ? creditRaw
+      : null;
   return {
     id: (data.id as string) || id,
     employeeId: (data.employeeId as string) || "",
@@ -166,7 +168,7 @@ export function formatEarlyLeaveDuration(minutes: number): string {
 
 /**
  * Day status using current shift settings.
- * Admin dayCredit (FULL / HALF) overrides late/early/absent for display & pay.
+ * Admin dayCredit (FULL / HALF / ABSENT) overrides punch status for display & pay.
  * Left early takes priority over late when both apply (matches app punch logic).
  */
 export function effectiveDayStatus(
@@ -180,6 +182,7 @@ export function effectiveDayStatus(
 
   if (record?.dayCredit === "FULL") return "PRESENT";
   if (record?.dayCredit === "HALF") return "HALF_DAY";
+  if (record?.dayCredit === "ABSENT") return "ABSENT";
 
   if (!record || !record.signInTime) return "ABSENT";
 
@@ -224,6 +227,7 @@ export function statusLabel(status: string): string {
 /** Status label with admin day-credit wording (Full Day / Half Day). */
 export function displayStatusLabel(status: string, record?: Attendance): string {
   if (record?.dayCredit === "FULL") return "Full Day";
+  if (record?.dayCredit === "ABSENT") return "Absent";
   if (record?.dayCredit === "HALF" || status === "HALF_DAY") return "Half Day";
   return statusLabel(status);
 }

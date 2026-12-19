@@ -1379,11 +1379,13 @@ function AdjustOutstandingModal({
     companyName: string;
     amount: number;
     type: BalanceAdjustmentType;
+    date: string;
     reason: string;
   }) => void;
 }) {
   const [type, setType] = useState<BalanceAdjustmentType>("increase");
   const [amount, setAmount] = useState("");
+  const [date, setDate] = useState(today());
   const [reason, setReason] = useState("");
   const [error, setError] = useState("");
 
@@ -1398,6 +1400,10 @@ function AdjustOutstandingModal({
       setError("Enter an amount greater than 0.");
       return;
     }
+    if (!date) {
+      setError("Pick a date.");
+      return;
+    }
     if (!reason.trim()) {
       setError("Reason is required.");
       return;
@@ -1408,6 +1414,7 @@ function AdjustOutstandingModal({
       companyName: company.name,
       amount: Math.round(amt * 100) / 100,
       type,
+      date,
       reason: reason.trim(),
     });
   }
@@ -1495,6 +1502,18 @@ function AdjustOutstandingModal({
               placeholder="0"
               required
               autoFocus
+            />
+          </div>
+
+          <div>
+            <label className="label">Date</label>
+            <input
+              className="input"
+              type="date"
+              value={date}
+              disabled={saving}
+              onChange={(e) => setDate(e.target.value)}
+              required
             />
           </div>
 
@@ -2342,6 +2361,7 @@ export default function RawMaterialPage() {
     companyName: string;
     amount: number;
     type: BalanceAdjustmentType;
+    date: string;
     reason: string;
   }) {
     setSaving(true);
@@ -2352,7 +2372,7 @@ export default function RawMaterialPage() {
         companyId: payload.companyId,
         companyName: payload.companyName,
         amount: payload.amount,
-        date: today(),
+        date: payload.date,
         remarks: payload.reason,
         createdAt: Date.now(),
         createdBy: session?.name || "Admin",

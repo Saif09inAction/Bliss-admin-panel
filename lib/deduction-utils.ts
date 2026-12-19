@@ -365,7 +365,8 @@ export function computePeriodDeductions(
     if (!isWorkingDay(key, overrides, employeePhone)) continue;
 
     const rec = byDate.get(key);
-    if (rec?.dayCredit === "FULL" || rec?.dayCredit === "HALF") continue;
+    if (rec?.dayCredit === "FULL" || rec?.dayCredit === "HALF" || rec?.dayCredit === "ABSENT")
+      continue;
     if (!rec?.signInTime) continue;
 
     const dayShift = resolveShiftSettings(
@@ -567,6 +568,8 @@ export function computeEarnedSalary(opts: {
       const credit = rec?.dayCredit;
       const hasPunch = Boolean(rec?.signInTime);
 
+      // Admin-marked absent is unpaid even if they punched.
+      if (!paidOff && credit === "ABSENT") continue;
       // OFF / Sunday → paid present. Working day → need punch or admin credit.
       if (!paidOff && !hasPunch && credit !== "FULL" && credit !== "HALF") continue;
 
@@ -758,6 +761,7 @@ export function computeEarnedSalaryForCalendarMonth(opts: {
       const rec = byDate.get(key);
       const credit = rec?.dayCredit;
       const hasPunch = Boolean(rec?.signInTime);
+      if (!paidOff && credit === "ABSENT") continue;
       if (!paidOff && !hasPunch && credit !== "FULL" && credit !== "HALF") continue;
 
       const dayFactor = !paidOff && credit === "HALF" ? 0.5 : 1;

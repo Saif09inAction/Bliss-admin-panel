@@ -401,10 +401,11 @@ export interface Attendance {
   lateMinutes: number;
   workingHours: number;
   /**
-   * Admin override: forgive late/early (or credit an absent day).
+   * Admin override: forgive late/early, credit an absent day, or force absent.
    * FULL = full-day present, no time cut. HALF = half-day pay, no time cut.
+   * ABSENT = unpaid for the day even if they punched in.
    */
-  dayCredit?: "FULL" | "HALF" | null;
+  dayCredit?: "FULL" | "HALF" | "ABSENT" | null;
   dayCreditBy?: string;
   dayCreditAt?: number;
 }

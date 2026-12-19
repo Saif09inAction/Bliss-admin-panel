@@ -238,7 +238,7 @@ export default function EmployeeAttendancePanel({ employee, settings, onClose }:
   /** Available on every past/today day for staff and supervisors — not only late/absent days. */
   const showCreditActions = Boolean(selectedDate && selectedStatus !== "FUTURE");
 
-  async function setDayCredit(credit: "FULL" | "HALF" | null) {
+  async function setDayCredit(credit: "FULL" | "HALF" | "ABSENT" | null) {
     if (!selectedDate) return;
     setCreditSaving(true);
     setCreditMsg("");
@@ -261,9 +261,13 @@ export default function EmployeeAttendancePanel({ employee, settings, onClose }:
         if (existing.lateMinutes != null) payload.lateMinutes = existing.lateMinutes;
         if (existing.workingHours != null) payload.workingHours = existing.workingHours;
       } else if (credit) {
-        payload.status = credit === "HALF" ? "HALF_DAY" : "PRESENT";
+        payload.status =
+          credit === "HALF" ? "HALF_DAY" : credit === "ABSENT" ? "ABSENT" : "PRESENT";
         payload.lateMinutes = 0;
         payload.workingHours = 0;
+      }
+      if (credit === "ABSENT") {
+        payload.status = "ABSENT";
       }
       await setDoc(doc(getDb(), "attendance", id), payload, { merge: true });
       setCreditMsg(
@@ -271,7 +275,9 @@ export default function EmployeeAttendancePanel({ employee, settings, onClose }:
           ? "Marked as full-day present — late/early cut removed."
           : credit === "HALF"
             ? "Marked as half day — late/early cut removed."
-            : "Override cleared — punch times apply again."
+            : credit === "ABSENT"
+              ? "Marked absent — this day is unpaid."
+              : "Override cleared — punch times apply again."
       );
     } catch (err) {
       setCreditMsg(err instanceof Error ? err.message : "Failed to save.");
@@ -594,7 +600,7 @@ export default function EmployeeAttendancePanel({ employee, settings, onClose }:
                     Admin override
                   </p>
                   <p className="text-xs text-[var(--text-muted)]">
-                    Mark full day, half day, or clear so salary follows the admin choice for this date.
+                    Mark full day, half day, absent, or clear so salary follows the admin choice for this date.
                   </p>
                   <div className="flex flex-wrap gap-2">
                     <button
@@ -620,6 +626,18 @@ export default function EmployeeAttendancePanel({ employee, settings, onClose }:
                     <button
                       type="button"
                       className={`btn btn-sm ${
+                        selected?.dayCredit === "ABSENT"
+                          ? "btn-primary !bg-danger hover:!bg-danger/90"
+                          : "btn-secondary"
+                      }`}
+                      disabled={creditSaving}
+                      onClick={() => setDayCredit("ABSENT")}
+                    >
+                      Mark absent
+                    </button>
+                    <button
+                      type="button"
+                      className={`btn btn-sm ${
                         !selected?.dayCredit ? "btn-primary" : "btn-ghost"
                       }`}
                       disabled={creditSaving || !selected?.dayCredit}
@@ -630,8 +648,13 @@ export default function EmployeeAttendancePanel({ employee, settings, onClose }:
                   </div>
                   {selected?.dayCredit && selected.dayCreditBy && (
                     <p className="text-xs text-jade-deep">
-                      Marked {selected.dayCredit === "HALF" ? "half day" : "full day"} by{" "}
-                      {selected.dayCreditBy}
+                      Marked{" "}
+                      {selected.dayCredit === "HALF"
+                        ? "half day"
+                        : selected.dayCredit === "ABSENT"
+                          ? "absent"
+                          : "full day"}{" "}
+                      by {selected.dayCreditBy}
                       {selected.dayCreditAt
                         ? ` · ${new Date(selected.dayCreditAt).toLocaleString("en-IN")}`
                         : ""}
