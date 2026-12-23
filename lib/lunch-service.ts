@@ -80,6 +80,7 @@ export async function setEmployeeLunchAlarm(
       alarmActive: active,
       alarmTriggeredAt: active ? Date.now() : null,
       alarmTriggeredBy: active ? adminName : "",
+      ...(active ? { alarmAckStatus: "", alarmAckAt: null } : {}),
     },
     { merge: true }
   );

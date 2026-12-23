@@ -20,6 +20,7 @@ import type { Employee, EmployeeLunchSettings, LunchRecord, Role } from "@/lib/t
 import { todayStr } from "@/lib/csv";
 import {
   formatLunchDuration,
+  formatLunchTimestamp,
   formatScheduleRange,
   getDayLunchSummary,
   parseLunchRecord,
@@ -439,6 +440,13 @@ export default function AdminLunchPage() {
                       ? "Calling — Tap to Stop"
                       : "Call to Cabin"}
                 </button>
+                {!schedule?.alarmActive &&
+                  schedule?.alarmAckStatus === "COMING" &&
+                  schedule.alarmAckAt && (
+                    <p className="text-center text-[11px] font-semibold text-jade-deep">
+                      Coming! · {formatLunchTimestamp(schedule.alarmAckAt)}
+                    </p>
+                  )}
             </Link>
           ))}
         </div>

@@ -614,6 +614,8 @@ export interface EmployeeLunchSettings {
   alarmActive?: boolean;
   alarmTriggeredAt?: number | null;
   alarmTriggeredBy?: string;
+  alarmAckStatus?: string;
+  alarmAckAt?: number | null;
 }
 
 export interface LunchRecord {

@@ -347,24 +347,33 @@ export default function EmployeeLunchDetailPage() {
           <ArrowLeft size={14} />
           Back to All Employees
         </Link>
-        <button
-          type="button"
-          disabled={togglingAlarm}
-          title="Sends: Admin calling — come to cabin"
-          onClick={() => void handleToggleAlarm()}
-          className={`btn btn-sm ${
-            schedule?.alarmActive
-              ? "bg-danger text-white hover:bg-danger/90 animate-pulseSoft"
-              : "btn-secondary hover:border-danger/40 hover:bg-danger/5 hover:text-danger"
-          }`}
-        >
-          {schedule?.alarmActive ? <BellOff size={15} /> : <Bell size={15} />}
-          {togglingAlarm
-            ? "Updating…"
-            : schedule?.alarmActive
-              ? "Calling — Stop Alarm"
-              : "Call to Cabin"}
-        </button>
+        <div className="flex flex-wrap items-center gap-2">
+          {!schedule?.alarmActive &&
+            schedule?.alarmAckStatus === "COMING" &&
+            schedule.alarmAckAt && (
+              <span className="badge badge-success">
+                Coming! · {formatLunchTimestamp(schedule.alarmAckAt)}
+              </span>
+            )}
+          <button
+            type="button"
+            disabled={togglingAlarm}
+            title="Sends: Admin calling — come to cabin"
+            onClick={() => void handleToggleAlarm()}
+            className={`btn btn-sm ${
+              schedule?.alarmActive
+                ? "bg-danger text-white hover:bg-danger/90 animate-pulseSoft"
+                : "btn-secondary hover:border-danger/40 hover:bg-danger/5 hover:text-danger"
+            }`}
+          >
+            {schedule?.alarmActive ? <BellOff size={15} /> : <Bell size={15} />}
+            {togglingAlarm
+              ? "Updating…"
+              : schedule?.alarmActive
+                ? "Calling — Stop Alarm"
+                : "Call to Cabin"}
+          </button>
+        </div>
       </div>
 
       {/* Section A: Lunch Schedule Settings (Top) */}

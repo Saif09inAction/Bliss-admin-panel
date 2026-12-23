@@ -307,6 +307,8 @@ export function parseLunchSettings(
     alarmTriggeredAt:
       typeof data.alarmTriggeredAt === "number" ? data.alarmTriggeredAt : null,
     alarmTriggeredBy: (data.alarmTriggeredBy as string) || "",
+    alarmAckStatus: (data.alarmAckStatus as string) || "",
+    alarmAckAt: typeof data.alarmAckAt === "number" ? data.alarmAckAt : null,
   };
 }
 
