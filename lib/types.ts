@@ -592,3 +592,66 @@ export interface BillEntry {
   createdAt: number;
   createdBy: string;
 }
+
+// ─── Lunch Management (Independent Monitoring Module) ────────────────────────
+
+export type LunchRecordStatus = "IN_PROGRESS" | "COMPLETED";
+
+export interface LunchLocation {
+  latitude?: number;
+  longitude?: number;
+  accuracy?: number;
+  status: "CAPTURED" | "UNAVAILABLE";
+  note?: string;
+}
+
+export interface LunchAuditEntry {
+  id: string;
+  action: "STARTED" | "ENDED" | "ADMIN_CREATED" | "ADMIN_EDITED" | "ADMIN_DELETED";
+  by: string;
+  byRole: "ADMIN" | "SUPERVISOR" | "STAFF";
+  at: number;
+  summary: string;
+  changes?: string[];
+  note?: string;
+}
+
+export interface EmployeeLunchSettings {
+  employeeId: string;
+  scheduledStartTime: string; // "HH:mm" 24h format (e.g. "14:00")
+  scheduledEndTime: string;   // "HH:mm" 24h format (e.g. "15:00")
+  updatedAt: number;
+  updatedBy: string;
+}
+
+export interface LunchRecord {
+  id: string;
+  employeeId: string;
+  lunchDate: string; // "YYYY-MM-DD" (IST)
+  scheduledStartSnapshot: string; // "HH:mm"
+  scheduledEndSnapshot: string;   // "HH:mm"
+  actualStartTime: number; // epoch ms
+  actualEndTime: number | null; // epoch ms | null while IN_PROGRESS
+  startLocation: LunchLocation | null;
+  endLocation: LunchLocation | null;
+  totalDuration: number | null; // minutes | null while IN_PROGRESS
+  status: LunchRecordStatus;
+  createdAt: number;
+  updatedAt: number;
+  modifiedBy: string;
+  auditHistory?: LunchAuditEntry[];
+}
+
+export interface LunchAuditLog {
+  id: string;
+  recordId: string;
+  employeeId: string;
+  lunchDate: string;
+  action: LunchAuditEntry["action"];
+  by: string;
+  byRole: LunchAuditEntry["byRole"];
+  at: number;
+  summary: string;
+  changes?: string[];
+  note?: string;
+}

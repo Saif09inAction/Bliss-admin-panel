@@ -30,6 +30,13 @@ export const SIDEBAR_NAV: NavRoute[] = [
     group: "people",
   },
   {
+    href: "/dashboard/lunch",
+    label: "Lunch",
+    title: "Lunch Management",
+    icon: "lunch",
+    group: "people",
+  },
+  {
     href: "/dashboard/holidays",
     label: "Holidays",
     title: "Holidays",
@@ -128,6 +135,26 @@ export const NAV_GROUPS: { id: NavRoute["group"]; label: string }[] = [
 export function getRouteMeta(pathname: string): NavRoute {
   const exact = SIDEBAR_NAV.find((r) => r.href === pathname);
   if (exact) return exact;
+  if (pathname.startsWith("/dashboard/lunch/")) {
+    return {
+      href: pathname,
+      label: "Lunch Details",
+      title: "Lunch Details",
+      subtitle: "Schedule settings & lunch history",
+      icon: "lunch",
+      group: "people",
+    };
+  }
+  if (pathname === "/dashboard/my-lunch") {
+    return {
+      href: pathname,
+      label: "My Lunch",
+      title: "My Lunch",
+      subtitle: "Track your daily lunch break",
+      icon: "lunch",
+      group: "people",
+    };
+  }
   return {
     href: pathname,
     label: "Bliss",
@@ -164,6 +191,12 @@ export const ADMIN_MODULES = [
     description: "",
     href: "/dashboard/attendance",
     icon: "calendar",
+  },
+  {
+    title: "Lunch",
+    description: "",
+    href: "/dashboard/lunch",
+    icon: "lunch",
   },
   {
     title: "Holidays",

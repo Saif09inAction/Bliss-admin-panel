@@ -15,6 +15,7 @@ import {
   BookOpen,
   Receipt,
   FileSpreadsheet,
+  UtensilsCrossed,
   type LucideIcon,
 } from "lucide-react";
 
@@ -33,6 +34,7 @@ const ICONS: Record<string, LucideIcon> = {
   catalog: BookOpen,
   hisaab: Receipt,
   billreport: FileSpreadsheet,
+  lunch: UtensilsCrossed,
 };
 
 export default function NavIcon({

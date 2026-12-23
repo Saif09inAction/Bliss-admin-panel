@@ -87,6 +87,13 @@ export const SUPERVISOR_SELF_NAV: NavRoute[] = [
     group: "people",
   },
   {
+    href: "/dashboard/my-lunch",
+    label: "My lunch",
+    title: "My lunch",
+    icon: "lunch",
+    group: "people",
+  },
+  {
     href: "/dashboard/my-salary",
     label: "My salary",
     title: "My salary",
