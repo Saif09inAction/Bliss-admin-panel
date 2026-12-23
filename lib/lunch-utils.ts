@@ -1,7 +1,5 @@
 import type {
   EmployeeLunchSettings,
-  LunchAuditEntry,
-  LunchAuditLog,
   LunchLocation,
   LunchRecord,
   LunchRecordStatus,
@@ -295,37 +293,6 @@ export function parseLunchLocation(raw: unknown): LunchLocation | null {
   return { status, latitude, longitude, accuracy, note };
 }
 
-export function parseLunchAuditEntry(raw: unknown): LunchAuditEntry | null {
-  if (!raw || typeof raw !== "object") return null;
-  const obj = raw as Record<string, unknown>;
-  const actionRaw = String(obj.action || "");
-  const validActions: LunchAuditEntry["action"][] = [
-    "STARTED",
-    "ENDED",
-    "ADMIN_CREATED",
-    "ADMIN_EDITED",
-    "ADMIN_DELETED",
-  ];
-  const action = validActions.includes(actionRaw as LunchAuditEntry["action"])
-    ? (actionRaw as LunchAuditEntry["action"])
-    : "ADMIN_EDITED";
-  const byRoleRaw = String(obj.byRole || "ADMIN");
-  const byRole: LunchAuditEntry["byRole"] =
-    byRoleRaw === "SUPERVISOR" || byRoleRaw === "STAFF" ? byRoleRaw : "ADMIN";
-  return {
-    id: String(obj.id || ""),
-    action,
-    by: String(obj.by || "Unknown"),
-    byRole,
-    at: typeof obj.at === "number" ? obj.at : 0,
-    summary: String(obj.summary || ""),
-    changes: Array.isArray(obj.changes)
-      ? obj.changes.filter((c): c is string => typeof c === "string")
-      : undefined,
-    note: typeof obj.note === "string" ? obj.note : undefined,
-  };
-}
-
 export function parseLunchSettings(
   docId: string,
   data: Record<string, unknown>
@@ -351,13 +318,6 @@ export function parseLunchRecord(docId: string, data: Record<string, unknown>): 
       ? data.totalDuration
       : computedDuration;
 
-  const auditHistory = Array.isArray(data.auditHistory)
-    ? data.auditHistory
-        .map(parseLunchAuditEntry)
-        .filter((e): e is LunchAuditEntry => e != null)
-        .sort((a, b) => b.at - a.at)
-    : [];
-
   return {
     id: (data.id as string) || docId,
     employeeId: (data.employeeId as string) || "",
@@ -373,24 +333,6 @@ export function parseLunchRecord(docId: string, data: Record<string, unknown>): 
     createdAt: typeof data.createdAt === "number" ? data.createdAt : actualStartTime,
     updatedAt: typeof data.updatedAt === "number" ? data.updatedAt : actualStartTime,
     modifiedBy: (data.modifiedBy as string) || "",
-    auditHistory,
-  };
-}
-
-export function parseLunchAuditLog(docId: string, data: Record<string, unknown>): LunchAuditLog {
-  const entry = parseLunchAuditEntry(data);
-  return {
-    id: docId,
-    recordId: String(data.recordId || ""),
-    employeeId: String(data.employeeId || ""),
-    lunchDate: String(data.lunchDate || ""),
-    action: entry?.action || "ADMIN_EDITED",
-    by: entry?.by || "Admin",
-    byRole: entry?.byRole || "ADMIN",
-    at: entry?.at || 0,
-    summary: entry?.summary || "",
-    changes: entry?.changes,
-    note: entry?.note,
   };
 }
 
@@ -455,15 +397,4 @@ export function formatLocationSummary(loc?: LunchLocation | null): string {
   }
   const acc = typeof loc.accuracy === "number" ? ` (±${Math.round(loc.accuracy)}m)` : "";
   return `${loc.latitude.toFixed(5)}, ${loc.longitude.toFixed(5)}${acc}`;
-}
-
-export function isLunchLocationEqual(
-  a?: LunchLocation | null,
-  b?: LunchLocation | null
-): boolean {
-  const norm = (x?: LunchLocation | null) =>
-    !x || x.status !== "CAPTURED"
-      ? "UNAVAILABLE"
-      : `${x.latitude?.toFixed(6) ?? ""},${x.longitude?.toFixed(6) ?? ""},${x.accuracy ?? ""}`;
-  return norm(a) === norm(b);
 }

@@ -605,17 +605,6 @@ export interface LunchLocation {
   note?: string;
 }
 
-export interface LunchAuditEntry {
-  id: string;
-  action: "STARTED" | "ENDED" | "ADMIN_CREATED" | "ADMIN_EDITED" | "ADMIN_DELETED";
-  by: string;
-  byRole: "ADMIN" | "SUPERVISOR" | "STAFF";
-  at: number;
-  summary: string;
-  changes?: string[];
-  note?: string;
-}
-
 export interface EmployeeLunchSettings {
   employeeId: string;
   scheduledStartTime: string; // "HH:mm" 24h format (e.g. "14:00")
@@ -639,19 +628,4 @@ export interface LunchRecord {
   createdAt: number;
   updatedAt: number;
   modifiedBy: string;
-  auditHistory?: LunchAuditEntry[];
-}
-
-export interface LunchAuditLog {
-  id: string;
-  recordId: string;
-  employeeId: string;
-  lunchDate: string;
-  action: LunchAuditEntry["action"];
-  by: string;
-  byRole: LunchAuditEntry["byRole"];
-  at: number;
-  summary: string;
-  changes?: string[];
-  note?: string;
 }

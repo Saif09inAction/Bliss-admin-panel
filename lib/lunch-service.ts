@@ -6,28 +6,14 @@ import {
   query,
   setDoc,
   where,
-  writeBatch,
 } from "firebase/firestore";
 import { getDb } from "./firebase";
 import { todayStr, uuid } from "./csv";
-import type {
-  EmployeeLunchSettings,
-  LunchAuditEntry,
-  LunchLocation,
-  LunchRecord,
-} from "./types";
-import {
-  computeDurationMinutes,
-  formatLocationSummary,
-  formatLunchTimestamp,
-  formatScheduleRange,
-  isLunchLocationEqual,
-  normalizeScheduleTime,
-} from "./lunch-utils";
+import type { EmployeeLunchSettings, LunchLocation, LunchRecord } from "./types";
+import { computeDurationMinutes, normalizeScheduleTime } from "./lunch-utils";
 
 export const LUNCH_SETTINGS_COLLECTION = "EmployeeLunchSettings";
 export const LUNCH_RECORDS_COLLECTION = "LunchRecords";
-export const LUNCH_AUDIT_LOGS_COLLECTION = "LunchAuditLogs";
 
 function cleanLocationForFirestore(loc: LunchLocation | null | undefined): LunchLocation {
   if (!loc || loc.status !== "CAPTURED" || loc.latitude == null || loc.longitude == null) {
@@ -44,27 +30,6 @@ function cleanLocationForFirestore(loc: LunchLocation | null | undefined): Lunch
     out.accuracy = Number(loc.accuracy);
   }
   return out;
-}
-
-function makeAuditEntry(
-  action: LunchAuditEntry["action"],
-  by: string,
-  byRole: LunchAuditEntry["byRole"],
-  summary: string,
-  changes?: string[],
-  note?: string
-): LunchAuditEntry {
-  const entry: LunchAuditEntry = {
-    id: uuid(),
-    action,
-    by,
-    byRole,
-    at: Date.now(),
-    summary,
-  };
-  if (changes && changes.length > 0) entry.changes = changes;
-  if (note?.trim()) entry.note = note.trim();
-  return entry;
 }
 
 /** Save or update an employee's individual lunch schedule (prospective only). */
@@ -122,13 +87,6 @@ export async function startLunchSession(params: {
   const scheduledEndSnapshot = params.schedule?.scheduledEndTime || "";
   const startLocation = cleanLocationForFirestore(params.location);
 
-  const auditEntry = makeAuditEntry(
-    "STARTED",
-    params.actorName,
-    params.actorRole,
-    `Started lunch at ${formatLunchTimestamp(now)}`
-  );
-
   const record: LunchRecord = {
     id: recordId,
     employeeId: params.employeeId,
@@ -144,7 +102,6 @@ export async function startLunchSession(params: {
     createdAt: now,
     updatedAt: now,
     modifiedBy: params.actorName,
-    auditHistory: [auditEntry],
   };
 
   await setDoc(doc(getDb(), LUNCH_RECORDS_COLLECTION, recordId), record);
@@ -165,15 +122,6 @@ export async function endLunchSession(params: {
   const endLocation = cleanLocationForFirestore(params.location);
   const totalDuration = computeDurationMinutes(params.record.actualStartTime, now) ?? 0;
 
-  const auditEntry = makeAuditEntry(
-    "ENDED",
-    params.actorName,
-    params.actorRole,
-    `Ended lunch at ${formatLunchTimestamp(now)} (${totalDuration} min)`
-  );
-
-  const nextAudit = [auditEntry, ...(params.record.auditHistory || [])];
-
   await setDoc(
     doc(getDb(), LUNCH_RECORDS_COLLECTION, params.record.id),
     {
@@ -183,7 +131,6 @@ export async function endLunchSession(params: {
       status: "COMPLETED",
       updatedAt: now,
       modifiedBy: params.actorName,
-      auditHistory: nextAudit,
     },
     { merge: true }
   );
@@ -200,7 +147,6 @@ export async function adminAddLunchRecord(params: {
   startLocation: LunchLocation;
   endLocation: LunchLocation | null;
   adminName: string;
-  note?: string;
 }): Promise<LunchRecord> {
   if (params.actualEndTime == null) {
     const activeId = await findActiveLunchSession(params.employeeId);
@@ -221,21 +167,6 @@ export async function adminAddLunchRecord(params: {
       ? null
       : computeDurationMinutes(params.actualStartTime, params.actualEndTime);
 
-  const auditEntry = makeAuditEntry(
-    "ADMIN_CREATED",
-    params.adminName,
-    "ADMIN",
-    `Manually added ${status === "IN_PROGRESS" ? "active" : "completed"} lunch record`,
-    [
-      `Schedule: ${formatScheduleRange(params.scheduledStartSnapshot, params.scheduledEndSnapshot)}`,
-      `Logout: ${formatLunchTimestamp(params.actualStartTime)}`,
-      params.actualEndTime
-        ? `Login: ${formatLunchTimestamp(params.actualEndTime)}`
-        : "Login: Pending",
-    ],
-    params.note
-  );
-
   const record: LunchRecord = {
     id: recordId,
     employeeId: params.employeeId,
@@ -252,22 +183,13 @@ export async function adminAddLunchRecord(params: {
     createdAt: now,
     updatedAt: now,
     modifiedBy: params.adminName,
-    auditHistory: [auditEntry],
   };
 
-  const batch = writeBatch(getDb());
-  batch.set(doc(getDb(), LUNCH_RECORDS_COLLECTION, recordId), record);
-  batch.set(doc(getDb(), LUNCH_AUDIT_LOGS_COLLECTION, auditEntry.id), {
-    ...auditEntry,
-    recordId,
-    employeeId: params.employeeId,
-    lunchDate: params.lunchDate,
-  });
-  await batch.commit();
+  await setDoc(doc(getDb(), LUNCH_RECORDS_COLLECTION, recordId), record);
   return record;
 }
 
-/** Admin edits an existing lunch record and records a detailed audit trail. */
+/** Admin edits an existing lunch record. */
 export async function adminUpdateLunchRecord(params: {
   existing: LunchRecord;
   lunchDate: string;
@@ -278,7 +200,6 @@ export async function adminUpdateLunchRecord(params: {
   startLocation: LunchLocation;
   endLocation: LunchLocation | null;
   adminName: string;
-  note?: string;
 }): Promise<void> {
   if (params.actualEndTime != null && params.actualEndTime < params.actualStartTime) {
     throw new Error("Login (end) time must be on or after logout (start) time.");
@@ -297,39 +218,6 @@ export async function adminUpdateLunchRecord(params: {
     }
   }
 
-  const changes: string[] = [];
-  if (params.existing.lunchDate !== params.lunchDate) {
-    changes.push(`Date: ${params.existing.lunchDate} → ${params.lunchDate}`);
-  }
-  if (
-    params.existing.scheduledStartSnapshot !== startSnap ||
-    params.existing.scheduledEndSnapshot !== endSnap
-  ) {
-    changes.push(
-      `Schedule: ${formatScheduleRange(params.existing.scheduledStartSnapshot, params.existing.scheduledEndSnapshot)} → ${formatScheduleRange(startSnap, endSnap)}`
-    );
-  }
-  if (params.existing.actualStartTime !== params.actualStartTime) {
-    changes.push(
-      `Logout time: ${formatLunchTimestamp(params.existing.actualStartTime)} → ${formatLunchTimestamp(params.actualStartTime)}`
-    );
-  }
-  if (params.existing.actualEndTime !== params.actualEndTime) {
-    changes.push(
-      `Login time: ${params.existing.actualEndTime ? formatLunchTimestamp(params.existing.actualEndTime) : "Pending"} → ${params.actualEndTime ? formatLunchTimestamp(params.actualEndTime) : "Pending"}`
-    );
-  }
-  if (!isLunchLocationEqual(params.existing.startLocation, startLoc)) {
-    changes.push(
-      `Logout location: ${formatLocationSummary(params.existing.startLocation)} → ${formatLocationSummary(startLoc)}`
-    );
-  }
-  if (!isLunchLocationEqual(params.existing.endLocation, endLoc)) {
-    changes.push(
-      `Login location: ${params.existing.endLocation ? formatLocationSummary(params.existing.endLocation) : "Pending"} → ${endLoc ? formatLocationSummary(endLoc) : "Pending"}`
-    );
-  }
-
   const now = Date.now();
   const status = params.actualEndTime == null ? "IN_PROGRESS" : "COMPLETED";
   const totalDuration =
@@ -337,19 +225,7 @@ export async function adminUpdateLunchRecord(params: {
       ? null
       : computeDurationMinutes(params.actualStartTime, params.actualEndTime);
 
-  const auditEntry = makeAuditEntry(
-    "ADMIN_EDITED",
-    params.adminName,
-    "ADMIN",
-    changes.length > 0 ? `Updated ${changes.length} field(s)` : "Saved record review",
-    changes,
-    params.note
-  );
-
-  const nextAudit = [auditEntry, ...(params.existing.auditHistory || [])];
-
-  const batch = writeBatch(getDb());
-  batch.set(
+  await setDoc(
     doc(getDb(), LUNCH_RECORDS_COLLECTION, params.existing.id),
     {
       lunchDate: params.lunchDate,
@@ -363,47 +239,12 @@ export async function adminUpdateLunchRecord(params: {
       status,
       updatedAt: now,
       modifiedBy: params.adminName,
-      auditHistory: nextAudit,
     },
     { merge: true }
   );
-  batch.set(doc(getDb(), LUNCH_AUDIT_LOGS_COLLECTION, auditEntry.id), {
-    ...auditEntry,
-    recordId: params.existing.id,
-    employeeId: params.existing.employeeId,
-    lunchDate: params.lunchDate,
-  });
-  await batch.commit();
 }
 
-/** Admin deletes a lunch record and preserves a permanent audit log entry. */
-export async function adminDeleteLunchRecord(params: {
-  record: LunchRecord;
-  adminName: string;
-  note?: string;
-}): Promise<void> {
-  const auditEntry = makeAuditEntry(
-    "ADMIN_DELETED",
-    params.adminName,
-    "ADMIN",
-    `Deleted lunch record for ${params.record.lunchDate}`,
-    [
-      `Schedule: ${formatScheduleRange(params.record.scheduledStartSnapshot, params.record.scheduledEndSnapshot)}`,
-      `Logout: ${formatLunchTimestamp(params.record.actualStartTime)}`,
-      `Login: ${params.record.actualEndTime ? formatLunchTimestamp(params.record.actualEndTime) : "Pending"}`,
-    ],
-    params.note
-  );
-
-  const batch = writeBatch(getDb());
-  batch.delete(doc(getDb(), LUNCH_RECORDS_COLLECTION, params.record.id));
-  batch.set(doc(getDb(), LUNCH_AUDIT_LOGS_COLLECTION, auditEntry.id), {
-    ...auditEntry,
-    recordId: params.record.id,
-    employeeId: params.record.employeeId,
-    lunchDate: params.record.lunchDate,
-  });
-  await batch.commit();
+/** Permanently deletes a lunch record from Firestore. */
+export async function adminDeleteLunchRecord(recordId: string): Promise<void> {
+  await deleteDoc(doc(getDb(), LUNCH_RECORDS_COLLECTION, recordId));
 }
-
-export { deleteDoc };

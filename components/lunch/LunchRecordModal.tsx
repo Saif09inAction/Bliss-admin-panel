@@ -76,7 +76,6 @@ export interface LunchRecordFormValues {
   actualEndTime: number | null;
   startLocation: LunchLocation;
   endLocation: LunchLocation | null;
-  note: string;
 }
 
 export default function LunchRecordModal({
@@ -102,14 +101,12 @@ export default function LunchRecordModal({
   const [isActiveSession, setIsActiveSession] = useState(false);
   const [startLoc, setStartLoc] = useState<LocationFormState>(locationToForm(null));
   const [endLoc, setEndLoc] = useState<LocationFormState>(locationToForm(null));
-  const [note, setNote] = useState("");
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState("");
 
   useEffect(() => {
     if (!open) return;
     setError("");
-    setNote("");
     if (mode === "edit" && existing) {
       setLunchDate(existing.lunchDate);
       setScheduledStart(existing.scheduledStartSnapshot || defaultSchedule?.scheduledStartTime || "");
@@ -177,7 +174,6 @@ export default function LunchRecordModal({
         actualEndTime,
         startLocation: parsedStartLoc,
         endLocation: parsedEndLoc,
-        note: note.trim(),
       });
       onClose();
     } catch (err) {
@@ -201,7 +197,7 @@ export default function LunchRecordModal({
             </h3>
             <p className="text-xs text-[var(--text-muted)]">
               {mode === "edit"
-                ? "Changes are logged in this record's audit history."
+                ? "Correct lunch times, schedule snapshot, or locations."
                 : "Manually create a lunch record with schedule snapshot."}
             </p>
           </div>
@@ -295,21 +291,6 @@ export default function LunchRecordModal({
               onChange={setEndLoc}
             />
           )}
-
-          <div>
-            <label className="label">Admin Note / Reason (Audit Log)</label>
-            <input
-              type="text"
-              className="input"
-              placeholder={
-                mode === "edit"
-                  ? "e.g. Corrected forgot-to-end lunch time"
-                  : "e.g. Phone battery died during lunch break"
-              }
-              value={note}
-              onChange={(e) => setNote(e.target.value)}
-            />
-          </div>
 
           {error && (
             <div className="rounded-xl border border-danger/25 bg-danger/5 px-3.5 py-2.5 text-xs font-medium text-danger">

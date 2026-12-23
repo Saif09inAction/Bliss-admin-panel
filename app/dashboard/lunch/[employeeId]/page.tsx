@@ -6,29 +6,29 @@ import { useParams } from "next/navigation";
 import { collection, doc, onSnapshot, query, where } from "firebase/firestore";
 import {
   ArrowLeft,
-  ChevronDown,
-  ChevronUp,
   Clock,
-  History,
   Info,
   Pencil,
   Plus,
   Save,
+  Search,
   Trash2,
+  X,
 } from "lucide-react";
 import { getDb } from "@/lib/firebase";
 import { useAuth } from "@/lib/auth-context";
 import type {
   Employee,
   EmployeeLunchSettings,
-  LunchAuditLog,
   LunchRecord,
   Role,
 } from "@/lib/types";
-import { todayStr } from "@/lib/csv";
+import { dateInRange, dateMatchesSearch, todayStr } from "@/lib/csv";
 import {
   computeDurationMinutes,
   computeTimeDifference,
+  formatLunchDateLong,
+  formatLunchDay,
   formatLunchDuration,
   formatLunchTimestamp,
   formatScheduleRange,
@@ -36,12 +36,10 @@ import {
   groupLunchRecordsByDate,
   isValidScheduleRange,
   lunchRecordStatusLabel,
-  parseLunchAuditLog,
   parseLunchRecord,
   parseLunchSettings,
 } from "@/lib/lunch-utils";
 import {
-  LUNCH_AUDIT_LOGS_COLLECTION,
   LUNCH_RECORDS_COLLECTION,
   LUNCH_SETTINGS_COLLECTION,
   adminAddLunchRecord,
@@ -60,7 +58,7 @@ import {
 } from "@/components/lunch/LunchShared";
 import LunchRecordModal, { type LunchRecordFormValues } from "@/components/lunch/LunchRecordModal";
 
-function formatAuditTime(epochMs: number): string {
+function formatUpdatedTime(epochMs: number): string {
   if (!epochMs) return "—";
   return new Intl.DateTimeFormat("en-IN", {
     timeZone: "Asia/Kolkata",
@@ -73,23 +71,6 @@ function formatAuditTime(epochMs: number): string {
   }).format(new Date(epochMs));
 }
 
-function auditActionLabel(action: LunchAuditLog["action"]): string {
-  switch (action) {
-    case "STARTED":
-      return "Started";
-    case "ENDED":
-      return "Ended";
-    case "ADMIN_CREATED":
-      return "Added by Admin";
-    case "ADMIN_EDITED":
-      return "Edited by Admin";
-    case "ADMIN_DELETED":
-      return "Deleted by Admin";
-    default:
-      return action;
-  }
-}
-
 export default function EmployeeLunchDetailPage() {
   const params = useParams<{ employeeId: string }>();
   const employeeId = decodeURIComponent(params?.employeeId || "");
@@ -99,7 +80,6 @@ export default function EmployeeLunchDetailPage() {
   const [customId, setCustomId] = useState("");
   const [schedule, setSchedule] = useState<EmployeeLunchSettings | null>(null);
   const [records, setRecords] = useState<LunchRecord[]>([]);
-  const [auditLogs, setAuditLogs] = useState<LunchAuditLog[]>([]);
   const [loading, setLoading] = useState(true);
   const [notFound, setNotFound] = useState(false);
 
@@ -110,15 +90,17 @@ export default function EmployeeLunchDetailPage() {
   const [savingSchedule, setSavingSchedule] = useState(false);
   const [scheduleMsg, setScheduleMsg] = useState<{ kind: "ok" | "err"; text: string } | null>(null);
 
+  // History filters (search + from/to date range)
+  const [searchQuery, setSearchQuery] = useState("");
+  const [dateFrom, setDateFrom] = useState("");
+  const [dateTo, setDateTo] = useState("");
+
   // History management modals & UI state
   const [modalMode, setModalMode] = useState<"closed" | "add" | "edit">("closed");
   const [editingRecord, setEditingRecord] = useState<LunchRecord | null>(null);
   const [deleteTarget, setDeleteTarget] = useState<LunchRecord | null>(null);
-  const [deleteNote, setDeleteNote] = useState("");
   const [deleting, setDeleting] = useState(false);
   const [historyMsg, setHistoryMsg] = useState<{ kind: "ok" | "err"; text: string } | null>(null);
-  const [expandedAuditIds, setExpandedAuditIds] = useState<Set<string>>(new Set());
-  const [showGlobalAudit, setShowGlobalAudit] = useState(false);
 
   const today = todayStr();
 
@@ -180,28 +162,11 @@ export default function EmployeeLunchDetailPage() {
       }
     );
 
-    const unsubAudit = onSnapshot(
-      query(
-        collection(getDb(), LUNCH_AUDIT_LOGS_COLLECTION),
-        where("employeeId", "==", employeeId)
-      ),
-      (snap) => {
-        const logs = snap.docs
-          .map((d) => parseLunchAuditLog(d.id, d.data() as Record<string, unknown>))
-          .sort((a, b) => b.at - a.at);
-        setAuditLogs(logs);
-      },
-      (err) => {
-        console.error(err);
-      }
-    );
-
     return () => {
       unsubEmp();
       unsubProfile();
       unsubSettings();
       unsubRecords();
-      unsubAudit();
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [employeeId]);
@@ -222,7 +187,27 @@ export default function EmployeeLunchDetailPage() {
     [records, today, nowMs]
   );
 
-  const grouped = useMemo(() => groupLunchRecordsByDate(records), [records]);
+  const filteredRecords = useMemo(() => {
+    const q = searchQuery.trim().toLowerCase();
+    return records.filter((rec) => {
+      if ((dateFrom || dateTo) && !dateInRange(rec.lunchDate, dateFrom, dateTo)) {
+        return false;
+      }
+      if (!q) return true;
+      const dayName = formatLunchDay(rec.lunchDate).toLowerCase();
+      const longDate = formatLunchDateLong(rec.lunchDate).toLowerCase();
+      const statusText = lunchRecordStatusLabel(rec.status).toLowerCase();
+      return (
+        dateMatchesSearch(rec.lunchDate, q) ||
+        dayName.includes(q) ||
+        longDate.includes(q) ||
+        statusText.includes(q)
+      );
+    });
+  }, [records, searchQuery, dateFrom, dateTo]);
+
+  const grouped = useMemo(() => groupLunchRecordsByDate(filteredRecords), [filteredRecords]);
+  const hasFilters = Boolean(searchQuery.trim() || dateFrom || dateTo);
 
   const displayId = customId || employee?.id || employeeId;
 
@@ -267,7 +252,7 @@ export default function EmployeeLunchDetailPage() {
         ...values,
         adminName,
       });
-      setHistoryMsg({ kind: "ok", text: "Lunch record updated and logged in audit history." });
+      setHistoryMsg({ kind: "ok", text: "Lunch record updated successfully." });
     } else {
       await adminAddLunchRecord({
         employeeId: employee.phone,
@@ -283,14 +268,9 @@ export default function EmployeeLunchDetailPage() {
     setDeleting(true);
     setHistoryMsg(null);
     try {
-      await adminDeleteLunchRecord({
-        record: deleteTarget,
-        adminName: session?.name || "Admin",
-        note: deleteNote.trim(),
-      });
-      setHistoryMsg({ kind: "ok", text: "Lunch record deleted (audit log preserved)." });
+      await adminDeleteLunchRecord(deleteTarget.id);
+      setHistoryMsg({ kind: "ok", text: "Lunch record permanently deleted." });
       setDeleteTarget(null);
-      setDeleteNote("");
     } catch (err) {
       setHistoryMsg({
         kind: "err",
@@ -301,13 +281,10 @@ export default function EmployeeLunchDetailPage() {
     }
   }
 
-  function toggleRecordAudit(id: string) {
-    setExpandedAuditIds((prev) => {
-      const next = new Set(prev);
-      if (next.has(id)) next.delete(id);
-      else next.add(id);
-      return next;
-    });
+  function clearFilters() {
+    setSearchQuery("");
+    setDateFrom("");
+    setDateTo("");
   }
 
   if (!isAdmin) {
@@ -407,7 +384,7 @@ export default function EmployeeLunchDetailPage() {
                 {schedule?.updatedAt ? (
                   <span className="text-[var(--text-faint)]">
                     {" "}
-                    · Updated {formatAuditTime(schedule.updatedAt)}
+                    · Updated {formatUpdatedTime(schedule.updatedAt)}
                     {schedule.updatedBy ? ` by ${schedule.updatedBy}` : ""}
                   </span>
                 ) : null}
@@ -486,29 +463,73 @@ export default function EmployeeLunchDetailPage() {
           <div>
             <h3 className="font-display text-lg font-bold text-ink">Lunch History</h3>
             <p className="text-xs text-[var(--text-muted)]">
-              {records.length} record{records.length === 1 ? "" : "s"} grouped by date (newest first)
+              {hasFilters
+                ? `Showing ${filteredRecords.length} of ${records.length} record${records.length === 1 ? "" : "s"}`
+                : `${records.length} record${records.length === 1 ? "" : "s"} grouped by date (newest first)`}
             </p>
           </div>
-          <div className="flex flex-wrap items-center gap-2">
-            <button
-              type="button"
-              className="btn btn-secondary btn-sm"
-              onClick={() => setShowGlobalAudit((v) => !v)}
-            >
-              <History size={14} />
-              Audit Log ({auditLogs.length})
-            </button>
-            <button
-              type="button"
-              className="btn btn-primary btn-sm"
-              onClick={() => {
-                setEditingRecord(null);
-                setModalMode("add");
-              }}
-            >
-              <Plus size={15} />
-              Add Record
-            </button>
+          <button
+            type="button"
+            className="btn btn-primary btn-sm"
+            onClick={() => {
+              setEditingRecord(null);
+              setModalMode("add");
+            }}
+          >
+            <Plus size={15} />
+            Add Record
+          </button>
+        </div>
+
+        {/* Search & From/To Date Filter Bar */}
+        <div className="surface p-4">
+          <div className="grid gap-3 lg:grid-cols-[1fr_170px_170px_auto] lg:items-end">
+            <div>
+              <label className="label">Search Date or Day</label>
+              <div className="relative">
+                <Search
+                  size={16}
+                  className="pointer-events-none absolute left-3.5 top-1/2 -translate-y-1/2 text-[var(--text-faint)]"
+                />
+                <input
+                  type="text"
+                  className="search-input !pl-10"
+                  placeholder="Search date (e.g. 24/12/26, December, Monday)…"
+                  value={searchQuery}
+                  onChange={(e) => setSearchQuery(e.target.value)}
+                />
+              </div>
+            </div>
+            <div>
+              <label className="label">From Date</label>
+              <input
+                type="date"
+                className="input"
+                value={dateFrom}
+                max={dateTo || undefined}
+                onChange={(e) => setDateFrom(e.target.value)}
+              />
+            </div>
+            <div>
+              <label className="label">To Date</label>
+              <input
+                type="date"
+                className="input"
+                value={dateTo}
+                min={dateFrom || undefined}
+                onChange={(e) => setDateTo(e.target.value)}
+              />
+            </div>
+            {hasFilters && (
+              <button
+                type="button"
+                className="btn btn-secondary h-[46px]"
+                onClick={clearFilters}
+              >
+                <X size={15} />
+                Clear
+              </button>
+            )}
           </div>
         </div>
 
@@ -524,75 +545,22 @@ export default function EmployeeLunchDetailPage() {
           </p>
         )}
 
-        {/* Collapsible permanent Admin Audit Log (includes deletions) */}
-        {showGlobalAudit && (
-          <div className="surface p-4 sm:p-5">
-            <div className="mb-3 flex items-center justify-between">
-              <h4 className="font-display text-sm font-bold text-ink">
-                Admin Modification Audit Log
-              </h4>
-              <button
-                type="button"
-                className="text-xs font-semibold text-[var(--text-muted)] hover:text-ink"
-                onClick={() => setShowGlobalAudit(false)}
-              >
-                Close
-              </button>
-            </div>
-            {auditLogs.length === 0 ? (
-              <p className="text-xs text-[var(--text-muted)]">
-                No admin additions, edits, or deletions recorded yet.
-              </p>
-            ) : (
-              <div className="divide-y divide-[var(--border)]">
-                {auditLogs.map((log) => (
-                  <div key={log.id} className="py-2.5 text-xs">
-                    <div className="flex flex-wrap items-center justify-between gap-2">
-                      <div className="flex flex-wrap items-center gap-2">
-                        <span
-                          className={`badge !text-[10px] ${
-                            log.action === "ADMIN_DELETED"
-                              ? "badge-danger"
-                              : log.action === "ADMIN_CREATED"
-                                ? "badge-success"
-                                : "badge-warn"
-                          }`}
-                        >
-                          {auditActionLabel(log.action)}
-                        </span>
-                        <span className="font-semibold text-[var(--text)]">{log.summary}</span>
-                        <span className="text-[var(--text-faint)]">({log.lunchDate})</span>
-                      </div>
-                      <span className="text-[var(--text-faint)]">
-                        {log.by} · {formatAuditTime(log.at)}
-                      </span>
-                    </div>
-                    {log.changes && log.changes.length > 0 && (
-                      <ul className="mt-1 list-inside list-disc space-y-0.5 pl-1 text-[11px] text-[var(--text-muted)]">
-                        {log.changes.map((c, i) => (
-                          <li key={i}>{c}</li>
-                        ))}
-                      </ul>
-                    )}
-                    {log.note && (
-                      <p className="mt-1 italic text-[11px] text-[var(--text-muted)]">
-                        Note: {log.note}
-                      </p>
-                    )}
-                  </div>
-                ))}
-              </div>
-            )}
-          </div>
-        )}
-
         {grouped.length === 0 ? (
           <div className="surface flex flex-col items-center gap-2 px-6 py-14 text-center">
             <Clock size={22} className="text-[var(--text-faint)]" />
-            <p className="font-semibold text-[var(--text)]">No lunch records yet</p>
-            <p className="text-xs text-[var(--text-muted)]">
-              Records appear here when the employee tracks lunch, or you can add one manually.
+            <p className="font-semibold text-[var(--text)]">
+              {hasFilters ? "No matching lunch records" : "No lunch records yet"}
             </p>
+            <p className="text-xs text-[var(--text-muted)]">
+              {hasFilters
+                ? "Try adjusting your search query or date range."
+                : "Records appear here when the employee tracks lunch, or you can add one manually."}
+            </p>
+            {hasFilters && (
+              <button type="button" className="btn btn-secondary btn-sm mt-2" onClick={clearFilters}>
+                Clear filters
+              </button>
+            )}
           </div>
         ) : (
           <div className="space-y-4">
@@ -633,7 +601,6 @@ export default function EmployeeLunchDetailPage() {
                       ? null
                       : (rec.totalDuration ??
                         computeDurationMinutes(rec.actualStartTime, rec.actualEndTime));
-                    const auditExpanded = expandedAuditIds.has(rec.id);
 
                     return (
                       <div key={rec.id} className="p-4 sm:p-5 space-y-4">
@@ -678,11 +645,8 @@ export default function EmployeeLunchDetailPage() {
                             <button
                               type="button"
                               className="btn btn-danger btn-sm !px-2.5"
-                              onClick={() => {
-                                setDeleteTarget(rec);
-                                setDeleteNote("");
-                              }}
-                              title="Delete record"
+                              onClick={() => setDeleteTarget(rec)}
+                              title="Delete record permanently"
                             >
                               <Trash2 size={13} />
                               <span className="hidden sm:inline">Delete</span>
@@ -749,53 +713,14 @@ export default function EmployeeLunchDetailPage() {
                           </table>
                         </div>
 
-                        {/* Metadata + per-record audit trail */}
-                        <div className="flex flex-wrap items-center justify-between gap-2 pt-1 text-[11px] text-[var(--text-faint)]">
-                          <span>
-                            Status: <strong className="text-[var(--text-muted)]">{lunchRecordStatusLabel(rec.status)}</strong>
-                            {rec.modifiedBy ? ` · Last updated by ${rec.modifiedBy}` : ""}
-                          </span>
-                          {rec.auditHistory && rec.auditHistory.length > 0 && (
-                            <button
-                              type="button"
-                              onClick={() => toggleRecordAudit(rec.id)}
-                              className="inline-flex items-center gap-1 font-semibold text-jade-deep hover:underline"
-                            >
-                              <History size={12} />
-                              Audit history ({rec.auditHistory.length})
-                              {auditExpanded ? <ChevronUp size={12} /> : <ChevronDown size={12} />}
-                            </button>
-                          )}
+                        {/* Status line */}
+                        <div className="pt-1 text-[11px] text-[var(--text-faint)]">
+                          Status:{" "}
+                          <strong className="text-[var(--text-muted)]">
+                            {lunchRecordStatusLabel(rec.status)}
+                          </strong>
+                          {rec.modifiedBy ? ` · Last updated by ${rec.modifiedBy}` : ""}
                         </div>
-
-                        {auditExpanded && rec.auditHistory && rec.auditHistory.length > 0 && (
-                          <div className="rounded-xl border border-[var(--border)] bg-[var(--surface)] p-3 space-y-2">
-                            {rec.auditHistory.map((entry) => (
-                              <div key={entry.id} className="text-[11px]">
-                                <div className="flex flex-wrap items-center justify-between gap-2">
-                                  <span className="font-semibold text-[var(--text)]">
-                                    {auditActionLabel(entry.action)} — {entry.summary}
-                                  </span>
-                                  <span className="text-[var(--text-faint)]">
-                                    {entry.by} ({entry.byRole}) · {formatAuditTime(entry.at)}
-                                  </span>
-                                </div>
-                                {entry.changes && entry.changes.length > 0 && (
-                                  <ul className="mt-0.5 list-inside list-disc pl-1 text-[var(--text-muted)]">
-                                    {entry.changes.map((c, idx) => (
-                                      <li key={idx}>{c}</li>
-                                    ))}
-                                  </ul>
-                                )}
-                                {entry.note && (
-                                  <p className="mt-0.5 italic text-[var(--text-muted)]">
-                                    Note: {entry.note}
-                                  </p>
-                                )}
-                              </div>
-                            ))}
-                          </div>
-                        )}
                       </div>
                     );
                   })}
@@ -819,30 +744,20 @@ export default function EmployeeLunchDetailPage() {
         onSubmit={handleModalSubmit}
       />
 
-      {/* Delete Confirmation Modal */}
+      {/* Permanent Delete Confirmation Modal */}
       {deleteTarget && (
         <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4">
           <div className="w-full max-w-md rounded-2xl bg-white p-5 shadow-2xl space-y-4">
             <div>
               <h3 className="font-display text-lg font-bold text-ink">Delete Lunch Record?</h3>
               <p className="mt-1 text-xs text-[var(--text-muted)]">
-                This removes the record from {deleteTarget.lunchDate} (
+                This will permanently delete the record from {formatLunchDateLong(deleteTarget.lunchDate)} (
                 {formatLunchTimestamp(deleteTarget.actualStartTime)} –{" "}
                 {deleteTarget.actualEndTime
                   ? formatLunchTimestamp(deleteTarget.actualEndTime)
                   : "Pending"}
-                ). A deletion entry will be preserved in the Admin Audit Log.
+                ). This action cannot be undone.
               </p>
-            </div>
-            <div>
-              <label className="label">Reason (optional)</label>
-              <input
-                type="text"
-                className="input !py-2 !text-sm"
-                placeholder="e.g. Duplicate entry"
-                value={deleteNote}
-                onChange={(e) => setDeleteNote(e.target.value)}
-              />
             </div>
             <div className="flex justify-end gap-2">
               <button
@@ -859,7 +774,7 @@ export default function EmployeeLunchDetailPage() {
                 onClick={() => void handleConfirmDelete()}
                 disabled={deleting}
               >
-                {deleting ? "Deleting…" : "Delete Record"}
+                {deleting ? "Deleting…" : "Delete Permanently"}
               </button>
             </div>
           </div>
