@@ -303,6 +303,10 @@ export function parseLunchSettings(
     scheduledEndTime: normalizeScheduleTime(data.scheduledEndTime as string) || "",
     updatedAt: typeof data.updatedAt === "number" ? data.updatedAt : 0,
     updatedBy: (data.updatedBy as string) || "",
+    alarmActive: Boolean(data.alarmActive),
+    alarmTriggeredAt:
+      typeof data.alarmTriggeredAt === "number" ? data.alarmTriggeredAt : null,
+    alarmTriggeredBy: (data.alarmTriggeredBy as string) || "",
   };
 }
 

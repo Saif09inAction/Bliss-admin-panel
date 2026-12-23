@@ -6,6 +6,8 @@ import { useParams } from "next/navigation";
 import { collection, doc, onSnapshot, query, where } from "firebase/firestore";
 import {
   ArrowLeft,
+  Bell,
+  BellOff,
   Clock,
   Info,
   Pencil,
@@ -46,6 +48,7 @@ import {
   adminDeleteLunchRecord,
   adminUpdateLunchRecord,
   saveEmployeeLunchSchedule,
+  setEmployeeLunchAlarm,
 } from "@/lib/lunch-service";
 import {
   LiveElapsedBadge,
@@ -100,6 +103,7 @@ export default function EmployeeLunchDetailPage() {
   const [editingRecord, setEditingRecord] = useState<LunchRecord | null>(null);
   const [deleteTarget, setDeleteTarget] = useState<LunchRecord | null>(null);
   const [deleting, setDeleting] = useState(false);
+  const [togglingAlarm, setTogglingAlarm] = useState(false);
   const [historyMsg, setHistoryMsg] = useState<{ kind: "ok" | "err"; text: string } | null>(null);
 
   const today = todayStr();
@@ -281,6 +285,25 @@ export default function EmployeeLunchDetailPage() {
     }
   }
 
+  async function handleToggleAlarm() {
+    if (!employee) return;
+    setTogglingAlarm(true);
+    try {
+      await setEmployeeLunchAlarm(
+        employee.phone,
+        !Boolean(schedule?.alarmActive),
+        session?.name || "Admin"
+      );
+    } catch (err) {
+      setHistoryMsg({
+        kind: "err",
+        text: err instanceof Error ? err.message : "Failed to toggle alarm.",
+      });
+    } finally {
+      setTogglingAlarm(false);
+    }
+  }
+
   function clearFilters() {
     setSearchQuery("");
     setDateFrom("");
@@ -324,9 +347,23 @@ export default function EmployeeLunchDetailPage() {
           <ArrowLeft size={14} />
           Back to All Employees
         </Link>
-        <span className="text-xs text-[var(--text-muted)]">
-          Independent monitoring · Does not affect attendance or salary
-        </span>
+        <button
+          type="button"
+          disabled={togglingAlarm}
+          onClick={() => void handleToggleAlarm()}
+          className={`btn btn-sm ${
+            schedule?.alarmActive
+              ? "bg-danger text-white hover:bg-danger/90 animate-pulseSoft"
+              : "btn-secondary hover:border-danger/40 hover:bg-danger/5 hover:text-danger"
+          }`}
+        >
+          {schedule?.alarmActive ? <BellOff size={15} /> : <Bell size={15} />}
+          {togglingAlarm
+            ? "Updating…"
+            : schedule?.alarmActive
+              ? "Alarm ON — Stop Ringing"
+              : "Ring Alarm"}
+        </button>
       </div>
 
       {/* Section A: Lunch Schedule Settings (Top) */}

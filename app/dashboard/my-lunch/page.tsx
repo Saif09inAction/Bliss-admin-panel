@@ -2,7 +2,7 @@
 
 import { useEffect, useMemo, useState } from "react";
 import { collection, doc, onSnapshot, query, where } from "firebase/firestore";
-import { Clock, MapPinOff, Play, Square, UtensilsCrossed } from "lucide-react";
+import { Bell, CheckCircle2, Clock, MapPinOff, Play, Square, UtensilsCrossed } from "lucide-react";
 import { getDb } from "@/lib/firebase";
 import { useAuth, isSupervisorSession } from "@/lib/auth-context";
 import type { EmployeeLunchSettings, LunchRecord } from "@/lib/types";
@@ -161,10 +161,18 @@ export default function MyLunchPage() {
   }
 
   const activeRecord = todaySummary.activeRecord;
+  const completedToday = !activeRecord && todaySummary.status === "COMPLETED";
 
   return (
     <div className="space-y-5 lg:space-y-6">
       <PageToolbar title="My Lunch" />
+
+      {schedule?.alarmActive && (
+        <div className="flex items-center gap-3 rounded-2xl border border-danger/40 bg-danger/10 px-4 py-3 text-sm font-bold text-danger animate-pulseSoft">
+          <Bell size={18} className="shrink-0" />
+          <span>Admin is ringing your lunch alarm. Please return to work.</span>
+        </div>
+      )}
 
       {/* Current Lunch Control Card */}
       <div className="surface overflow-hidden">
@@ -176,9 +184,6 @@ export default function MyLunchPage() {
               </div>
               <div>
                 <h2 className="font-display text-lg font-bold text-ink">Lunch Break Tracker</h2>
-                <p className="text-xs text-[var(--text-muted)]">
-                  Separate from attendance &amp; salary. GPS is captured on start and end only.
-                </p>
               </div>
             </div>
             <LunchStatusBadge status={todaySummary.status} />
@@ -225,28 +230,31 @@ export default function MyLunchPage() {
           </div>
 
           <div className="flex flex-wrap items-center gap-3">
-            <button
-              type="button"
-              className="btn btn-primary"
-              disabled={acting || Boolean(activeRecord) || loading}
-              onClick={() => void handleStartLunch()}
-            >
-              <Play size={16} />
-              {acting && !activeRecord ? "Starting…" : "Start Lunch"}
-            </button>
-            <button
-              type="button"
-              className="btn btn-ink"
-              disabled={acting || !activeRecord || loading}
-              onClick={() => void handleEndLunch()}
-            >
-              <Square size={15} />
-              {acting && activeRecord ? "Ending…" : "End Lunch"}
-            </button>
-            {activeRecord && (
-              <span className="text-xs text-[var(--text-muted)]">
-                End your current lunch session before starting a new one.
-              </span>
+            {activeRecord ? (
+              <button
+                type="button"
+                className="btn btn-ink w-full sm:w-auto sm:min-w-[200px]"
+                disabled={acting || loading}
+                onClick={() => void handleEndLunch()}
+              >
+                <Square size={15} />
+                {acting ? "Ending…" : "End Lunch"}
+              </button>
+            ) : completedToday ? (
+              <div className="flex w-full items-center gap-2.5 rounded-xl border border-jade/30 bg-jade-soft/70 px-4 py-3 text-sm font-semibold text-jade-deep">
+                <CheckCircle2 size={18} className="shrink-0" />
+                <span>Lunch completed for today. Next lunch available tomorrow.</span>
+              </div>
+            ) : (
+              <button
+                type="button"
+                className="btn btn-primary w-full sm:w-auto sm:min-w-[200px]"
+                disabled={acting || loading}
+                onClick={() => void handleStartLunch()}
+              >
+                <Play size={16} />
+                {acting ? "Starting…" : "Start Lunch"}
+              </button>
             )}
           </div>
 

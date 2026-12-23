@@ -611,6 +611,9 @@ export interface EmployeeLunchSettings {
   scheduledEndTime: string;   // "HH:mm" 24h format (e.g. "15:00")
   updatedAt: number;
   updatedBy: string;
+  alarmActive?: boolean;
+  alarmTriggeredAt?: number | null;
+  alarmTriggeredBy?: string;
 }
 
 export interface LunchRecord {

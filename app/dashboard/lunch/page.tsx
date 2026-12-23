@@ -4,6 +4,8 @@ import { useEffect, useMemo, useState } from "react";
 import Link from "next/link";
 import { collection, onSnapshot, query, where } from "firebase/firestore";
 import {
+  Bell,
+  BellOff,
   CheckCircle2,
   ChevronRight,
   Clock,
@@ -23,7 +25,11 @@ import {
   parseLunchRecord,
   parseLunchSettings,
 } from "@/lib/lunch-utils";
-import { LUNCH_RECORDS_COLLECTION, LUNCH_SETTINGS_COLLECTION } from "@/lib/lunch-service";
+import {
+  LUNCH_RECORDS_COLLECTION,
+  LUNCH_SETTINGS_COLLECTION,
+  setEmployeeLunchAlarm,
+} from "@/lib/lunch-service";
 import {
   LiveElapsedBadge,
   LunchAvatar,
@@ -35,7 +41,8 @@ import {
 type FilterKey = "ALL" | "STAFF" | "SUPERVISOR" | "ON_LUNCH";
 
 export default function AdminLunchPage() {
-  const { isAdmin } = useAuth();
+  const { session, isAdmin } = useAuth();
+  const [togglingAlarmId, setTogglingAlarmId] = useState<string | null>(null);
   const [employees, setEmployees] = useState<Employee[]>([]);
   const [settingsMap, setSettingsMap] = useState<Map<string, EmployeeLunchSettings>>(new Map());
   const [todayRecords, setTodayRecords] = useState<LunchRecord[]>([]);
@@ -227,6 +234,23 @@ export default function AdminLunchPage() {
     [today]
   );
 
+  async function handleToggleAlarm(
+    e: React.MouseEvent,
+    empPhone: string,
+    currentlyActive: boolean
+  ) {
+    e.preventDefault();
+    e.stopPropagation();
+    setTogglingAlarmId(empPhone);
+    try {
+      await setEmployeeLunchAlarm(empPhone, !currentlyActive, session?.name || "Admin");
+    } catch (err) {
+      console.error(err);
+    } finally {
+      setTogglingAlarmId(null);
+    }
+  }
+
   if (!isAdmin) {
     return (
       <div className="surface p-6 text-center text-sm text-[var(--text-muted)]">
@@ -243,7 +267,7 @@ export default function AdminLunchPage() {
             Lunch Management
           </h2>
           <p className="mt-0.5 text-sm text-[var(--text-muted)]">
-            {todayFormatted} · Independent monitoring (does not affect attendance or salary)
+            {todayFormatted}
           </p>
         </div>
       </div>
@@ -377,22 +401,43 @@ export default function AdminLunchPage() {
                   <p className="text-[10px] font-bold uppercase tracking-wider text-[var(--text-faint)]">
                     Today&apos;s Duration
                   </p>
-                  <div className="mt-0.5">
-                    {summary.status === "IN_PROGRESS" && summary.activeRecord ? (
-                      <LiveElapsedBadge
-                        startEpochMs={summary.activeRecord.actualStartTime}
-                        nowEpochMs={nowMs}
-                      />
-                    ) : summary.status === "COMPLETED" && summary.displayDurationMinutes != null ? (
-                      <p className="truncate text-xs font-semibold text-jade-deep">
-                        {formatLunchDuration(summary.displayDurationMinutes)}
-                      </p>
-                    ) : (
-                      <p className="text-xs font-medium text-[var(--text-faint)]">—</p>
-                    )}
+                    <div className="mt-0.5">
+                      {summary.status === "IN_PROGRESS" && summary.activeRecord ? (
+                        <LiveElapsedBadge
+                          startEpochMs={summary.activeRecord.actualStartTime}
+                          nowEpochMs={nowMs}
+                        />
+                      ) : summary.status === "COMPLETED" && summary.displayDurationMinutes != null ? (
+                        <p className="truncate text-xs font-semibold text-jade-deep">
+                          {formatLunchDuration(summary.displayDurationMinutes)}
+                        </p>
+                      ) : (
+                        <p className="text-xs font-medium text-[var(--text-faint)]">—</p>
+                      )}
+                    </div>
                   </div>
                 </div>
-              </div>
+
+                {/* Alarm Toggle Button */}
+                <button
+                  type="button"
+                  disabled={togglingAlarmId === emp.phone}
+                  onClick={(e) =>
+                    void handleToggleAlarm(e, emp.phone, Boolean(schedule?.alarmActive))
+                  }
+                  className={`flex w-full items-center justify-center gap-2 rounded-xl px-3 py-2 text-xs font-bold transition ${
+                    schedule?.alarmActive
+                      ? "bg-danger text-white shadow-sm hover:bg-danger/90 animate-pulseSoft"
+                      : "border border-[var(--border-strong)] bg-white text-[var(--text)] hover:border-danger/40 hover:bg-danger/5 hover:text-danger"
+                  }`}
+                >
+                  {schedule?.alarmActive ? <BellOff size={14} /> : <Bell size={14} />}
+                  {togglingAlarmId === emp.phone
+                    ? "Updating…"
+                    : schedule?.alarmActive
+                      ? "Alarm ON — Tap to Stop"
+                      : "Ring Alarm"}
+                </button>
             </Link>
           ))}
         </div>

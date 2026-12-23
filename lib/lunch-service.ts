@@ -67,7 +67,42 @@ export async function findActiveLunchSession(employeeId: string): Promise<string
   return active ? active.id : null;
 }
 
-/** Start a lunch session for a Supervisor (web). Prevents simultaneous active sessions. */
+/** Toggle lunch alarm ON or OFF for an employee's device. */
+export async function setEmployeeLunchAlarm(
+  employeeId: string,
+  active: boolean,
+  adminName: string
+): Promise<void> {
+  await setDoc(
+    doc(getDb(), LUNCH_SETTINGS_COLLECTION, employeeId),
+    {
+      employeeId,
+      alarmActive: active,
+      alarmTriggeredAt: active ? Date.now() : null,
+      alarmTriggeredBy: active ? adminName : "",
+    },
+    { merge: true }
+  );
+}
+
+/** Check Firestore if the employee already completed lunch on a given date. */
+export async function hasCompletedLunchForDate(
+  employeeId: string,
+  lunchDate: string
+): Promise<boolean> {
+  const q = query(
+    collection(getDb(), LUNCH_RECORDS_COLLECTION),
+    where("employeeId", "==", employeeId),
+    where("lunchDate", "==", lunchDate)
+  );
+  const snap = await getDocs(q);
+  return snap.docs.some((d) => {
+    const data = d.data();
+    return data.status === "COMPLETED" || data.actualEndTime != null;
+  });
+}
+
+/** Start a lunch session for a Supervisor (web). Allows only one lunch per day. */
 export async function startLunchSession(params: {
   employeeId: string;
   schedule: EmployeeLunchSettings | null;
@@ -75,13 +110,17 @@ export async function startLunchSession(params: {
   actorName: string;
   actorRole: "SUPERVISOR" | "STAFF";
 }): Promise<LunchRecord> {
+  const lunchDate = todayStr();
   const activeId = await findActiveLunchSession(params.employeeId);
   if (activeId) {
     throw new Error("You already have an active lunch session. Please end it first.");
   }
+  const alreadyCompleted = await hasCompletedLunchForDate(params.employeeId, lunchDate);
+  if (alreadyCompleted) {
+    throw new Error("You have already completed lunch for today. You can start again tomorrow.");
+  }
 
   const now = Date.now();
-  const lunchDate = todayStr();
   const recordId = uuid();
   const scheduledStartSnapshot = params.schedule?.scheduledStartTime || "";
   const scheduledEndSnapshot = params.schedule?.scheduledEndTime || "";
