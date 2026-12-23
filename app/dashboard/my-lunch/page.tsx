@@ -170,7 +170,7 @@ export default function MyLunchPage() {
       {schedule?.alarmActive && (
         <div className="flex items-center gap-3 rounded-2xl border border-danger/40 bg-danger/10 px-4 py-3 text-sm font-bold text-danger animate-pulseSoft">
           <Bell size={18} className="shrink-0" />
-          <span>Admin is ringing your lunch alarm. Please return to work.</span>
+          <span>Admin calling — come to cabin</span>
         </div>
       )}
 

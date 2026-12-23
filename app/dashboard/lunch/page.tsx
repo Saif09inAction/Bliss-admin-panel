@@ -422,6 +422,7 @@ export default function AdminLunchPage() {
                 <button
                   type="button"
                   disabled={togglingAlarmId === emp.phone}
+                  title="Sends: Admin calling — come to cabin"
                   onClick={(e) =>
                     void handleToggleAlarm(e, emp.phone, Boolean(schedule?.alarmActive))
                   }
@@ -435,8 +436,8 @@ export default function AdminLunchPage() {
                   {togglingAlarmId === emp.phone
                     ? "Updating…"
                     : schedule?.alarmActive
-                      ? "Alarm ON — Tap to Stop"
-                      : "Ring Alarm"}
+                      ? "Calling — Tap to Stop"
+                      : "Call to Cabin"}
                 </button>
             </Link>
           ))}

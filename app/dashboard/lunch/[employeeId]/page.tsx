@@ -350,6 +350,7 @@ export default function EmployeeLunchDetailPage() {
         <button
           type="button"
           disabled={togglingAlarm}
+          title="Sends: Admin calling — come to cabin"
           onClick={() => void handleToggleAlarm()}
           className={`btn btn-sm ${
             schedule?.alarmActive
@@ -361,8 +362,8 @@ export default function EmployeeLunchDetailPage() {
           {togglingAlarm
             ? "Updating…"
             : schedule?.alarmActive
-              ? "Alarm ON — Stop Ringing"
-              : "Ring Alarm"}
+              ? "Calling — Stop Alarm"
+              : "Call to Cabin"}
         </button>
       </div>
 

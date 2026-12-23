@@ -371,25 +371,40 @@ export function captureBrowserLunchLocation(): Promise<LunchLocation> {
       resolve({ status: "UNAVAILABLE", note: "Geolocation not supported by browser" });
       return;
     }
+
+    const onSuccess = (pos: GeolocationPosition) => {
+      resolve({
+        status: "CAPTURED",
+        latitude: Number(pos.coords.latitude.toFixed(6)),
+        longitude: Number(pos.coords.longitude.toFixed(6)),
+        accuracy: Math.round(pos.coords.accuracy * 10) / 10,
+      });
+    };
+
+    const failNote = (err: GeolocationPositionError) =>
+      err.code === 1
+        ? "Location permission denied"
+        : err.code === 3
+          ? "Location request timed out"
+          : "Location unavailable";
+
     navigator.geolocation.getCurrentPosition(
-      (pos) => {
-        resolve({
-          status: "CAPTURED",
-          latitude: Number(pos.coords.latitude.toFixed(6)),
-          longitude: Number(pos.coords.longitude.toFixed(6)),
-          accuracy: Math.round(pos.coords.accuracy * 10) / 10,
-        });
-      },
+      onSuccess,
       (err) => {
-        const note =
-          err.code === 1
-            ? "Location permission denied"
-            : err.code === 3
-              ? "Location request timed out"
-              : "Location unavailable";
-        resolve({ status: "UNAVAILABLE", note });
+        if (err.code === 1) {
+          resolve({ status: "UNAVAILABLE", note: failNote(err) });
+          return;
+        }
+        // Fallback retry with network/low accuracy for reliable indoor fixes
+        navigator.geolocation.getCurrentPosition(
+          onSuccess,
+          (err2) => {
+            resolve({ status: "UNAVAILABLE", note: failNote(err2) });
+          },
+          { enableHighAccuracy: false, timeout: 10000, maximumAge: 60000 }
+        );
       },
-      { enableHighAccuracy: true, timeout: 8000, maximumAge: 0 }
+      { enableHighAccuracy: true, timeout: 10000, maximumAge: 15000 }
     );
   });
 }
